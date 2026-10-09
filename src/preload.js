@@ -18,5 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   pickFolder: (start) => ipcRenderer.invoke('pick-folder', start),
   flash: (on) => ipcRenderer.send('flash', on),
   focusWindow: () => ipcRenderer.send('focus-window'),
+  notify: (id, title, body) => ipcRenderer.send('notify', { id, title, body }),
+  onNotifyClick: (cb) => ipcRenderer.on('notify-click', (e, id) => cb(id)),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
 });

@@ -118,8 +118,14 @@ function createPane(tab, opts = {}) {
   term.onTitleChange((t) => { pane.title = t; updateHeader(pane); renderTabBar(); });
   // Claude Code (and other tools) signal "I need you" via bell or OSC 9 / 777 notifications
   term.onBell(() => needsYou(pane, 'bell'));
-  term.parser.registerOscHandler(9, () => { needsYou(pane, 'bell'); return true; });
-  term.parser.registerOscHandler(777, () => { needsYou(pane, 'bell'); return true; });
+  // OSC 9 = iTerm2-style message; "9;4;…" etc. are ConEmu progress/subcommands, not a call for attention
+  term.parser.registerOscHandler(9, (d) => { if (!/^\d+;/.test(d)) needsYou(pane, 'bell', d); return true; });
+  // OSC 777 = "notify;<title>;<body>"
+  term.parser.registerOscHandler(777, (d) => {
+    const [kind, title, ...body] = d.split(';');
+    if (kind === 'notify') needsYou(pane, 'bell', body.join(';') || title);
+    return true;
+  });
   term.onSelectionChange(() => {
     if (settings.copyOnSelect && term.hasSelection()) api.clipWrite(term.getSelection());
   });
@@ -198,7 +204,7 @@ function noteOutput(p) {
 
 const isWatched = (p) => document.hasFocus() && p.tab === activeTab && p.tab.activePane === p.id;
 
-function needsYou(p, reason) {
+function needsYou(p, reason, message) {
   if (p.closed) return;
   if (isWatched(p)) { setStatus(p, 'idle'); return; }
   setStatus(p, 'attention');
@@ -207,9 +213,18 @@ function needsYou(p, reason) {
   const now = Date.now();
   if (!settings.notify || now - p.lastNotify < 10000) return;
   p.lastNotify = now;
-  const n = new Notification(`${paneLabel(p)} ${reason === 'bell' ? 'braucht dich' : 'ist fertig'}`, { body: p.cwd || '', silent: false });
-  n.onclick = () => { api.focusWindow(); activateTab(p.tab); focusPane(p); };
+  // title says which session and why, body where it lives (+ the tool's own message, e.g. Claude's permission prompt)
+  const who = p.kind === 'claude' ? `Claude · ${folderName(p.cwd) || paneLabel(p)}` : paneLabel(p);
+  const title = `${who} ${reason === 'bell' ? 'braucht dich' : 'ist fertig'}`;
+  const task = p.kind === 'claude' && paneLabel(p) !== 'Claude' ? paneLabel(p) : '';
+  const where = `Tab „${tabLabel(p.tab)}“${p.cwd ? ' · ' + p.cwd : ''}`;
+  const body = [message && message.trim(), task, where].filter(Boolean).join('\n');
+  api.notify(p.id, title, body);
 }
+api.onNotifyClick((id) => {
+  const p = panes.get(id);
+  if (p && !p.closed) { activateTab(p.tab); focusPane(p); }
+});
 
 function setStatus(p, status) {
   if (p.status === status) return;
@@ -876,7 +891,6 @@ window.addEventListener('beforeunload', () => {
   settings = boot.settings;
   if (!SHELLS.some((s) => s.id === settings.defaultShell)) settings.defaultShell = SHELLS[0].id;
   if (!SHELLS.some((s) => s.id === settings.claudeShell)) settings.claudeShell = settings.defaultShell;
-  if (settings.notify && Notification.permission === 'default') Notification.requestPermission();
   try { await document.fonts.load(`${settings.fontSize}px ${settings.fontFamily}`); } catch {}
 
   const ses = boot.session;

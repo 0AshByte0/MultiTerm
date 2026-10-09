@@ -1,7 +1,14 @@
-const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, dialog, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+
+// Without an AppUserModelID Windows labels toasts "electron.app.…"; this one matches build.appId,
+// which the installer also puts on the Start-menu shortcut (that's where Windows takes name + icon from).
+const APP_ID = 'io.multiterm.app';
+app.setName('MultiTerm');
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+const ICON = path.join(__dirname, '..', 'build', 'icon.png');
 
 if (process.env.MULTITERM_USERDATA) app.setPath('userData', process.env.MULTITERM_USERDATA);
 
@@ -71,7 +78,7 @@ function createWindow() {
     backgroundColor: '#0e1014',
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0e1014', symbolColor: '#8b93a3', height: 38 },
-    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    icon: ICON,
     show: false,
     webPreferences: {
       contextIsolation: true,
@@ -242,7 +249,19 @@ ipcMain.handle('pick-folder', async (e, start) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('flash', (e, on) => { if (win && !win.isDestroyed()) win.flashFrame(!!on); });
-ipcMain.on('focus-window', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+function focusWindow() { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } }
+ipcMain.on('focus-window', focusWindow);
+
+const toasts = new Set(); // keep a reference, otherwise a GC'd Notification loses its click handler
+ipcMain.on('notify', (e, { id, title, body }) => {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: ICON });
+  toasts.add(n);
+  const drop = () => toasts.delete(n);
+  n.on('click', () => { drop(); focusWindow(); if (win && !win.isDestroyed()) win.webContents.send('notify-click', id); });
+  n.on('close', drop);
+  n.show();
+});
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());
