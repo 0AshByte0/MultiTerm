@@ -1,6 +1,18 @@
 # MultiTerm
 
-Schlichtes Multi-Pane-Terminal für Windows (Electron + xterm.js + node-pty).
+Schlichtes Multi-Pane-Terminal für Windows (Electron + xterm.js + node-pty) – gebaut, um mehrere
+Claude-Code-Sessions nebeneinander im Blick zu haben.
+
+## Claude-Sessions
+- **✳ Claude** in der Titelleiste (Ctrl+Shift+N): Ordner wählen oder aus „Zuletzt“, startet `claude` dort
+  („fortsetzen“ = `claude --continue`). Sessions werden automatisch als Raster angeordnet (Ctrl+Shift+G).
+- Jede Pane-Kopfzeile zeigt Titel, Projektordner und Status: blau pulsierend = arbeitet (mit Laufzeit),
+  gelb = fertig/wartet auf dich (wenn du gerade woanders bist), rot = beendet. Der Tab zeigt den Sammelstatus.
+- Ist das Fenster nicht im Fokus: Taskleiste blinkt + Windows-Benachrichtigung (abschaltbar).
+- Status kommt aus der Ausgabe-Aktivität (Tippen/Resize ignoriert) plus Bell/OSC 9/777.
+- Beim Neustart werden Claude-Panes mit `claude --continue` wiederhergestellt (`--resume`, wenn sich mehrere einen Ordner teilen).
+
+## Allgemein
 
 - Tabs + frei teilbare Panes (rechts/unten, Trenner ziehbar, Doppelklick = 50/50)
 - PowerShell, CMD, Git Bash, WSL (automatisch erkannt)

@@ -15,5 +15,8 @@ contextBridge.exposeInMainWorld('api', {
   saveSettings: (s) => ipcRenderer.send('save-settings', s),
   saveSession: (s) => ipcRenderer.sendSync('save-session', s),
   setTitle: (t) => ipcRenderer.send('set-title', t),
+  pickFolder: (start) => ipcRenderer.invoke('pick-folder', start),
+  flash: (on) => ipcRenderer.send('flash', on),
+  focusWindow: () => ipcRenderer.send('focus-window'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
 });

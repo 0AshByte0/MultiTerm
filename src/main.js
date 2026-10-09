@@ -30,6 +30,9 @@ const DEFAULT_SETTINGS = {
   copyOnSelect: false,
   rightClick: 'smart', // 'smart' = copy if selection else paste, 'menu' = context menu
   restoreSession: true,
+  notify: true,
+  claudeShell: 'powershell',
+  recentFolders: [],
   scrollback: 20000,
 };
 
@@ -143,18 +146,41 @@ function scheduleFlush() {
   }, 4);
 }
 
-ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd }) => {
+// Shell arguments that run `command` first and then keep the shell open,
+// so a pane stays usable after e.g. `claude` exits.
+function shellArgs(sh, command, hasCwd) {
+  const base = sh.id === 'wsl' && hasCwd ? [] : sh.args;
+  if (!command) return base;
+  switch (sh.id) {
+    case 'cmd': return ['/K', command];
+    case 'gitbash': return ['--login', '-i', '-c', `${command}; exec bash --login -i`];
+    case 'wsl': return [...base, '-e', 'bash', '-lic', `${command}; exec bash -l`];
+    case 'default': return ['-lic', `${command}; exec ${sh.file} -l`];
+    default: return [...base, '-NoExit', '-Command', command]; // PowerShell
+  }
+}
+
+function childEnv() {
+  const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm' };
+  // If MultiTerm itself was started from a Claude Code session, don't let the
+  // panes think they are nested inside it.
+  for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k];
+  return env;
+}
+
+ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd, command }) => {
   if (!pty) return { ok: false, error: 'node-pty fehlt' };
   if (ptys.has(id)) return { ok: true };
   const sh = SHELLS.find((s) => s.id === shellId) || SHELLS[0];
-  const startDir = cwd && exists(cwd) ? cwd : os.homedir();
+  const hasCwd = !!(cwd && exists(cwd));
+  const startDir = hasCwd ? cwd : os.homedir();
   try {
-    const proc = pty.spawn(sh.file, sh.args, {
+    const proc = pty.spawn(sh.file, shellArgs(sh, command, hasCwd), {
       name: 'xterm-256color',
       cols: Math.max(cols || 80, 2),
       rows: Math.max(rows || 24, 2),
       cwd: startDir,
-      env: { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm' },
+      env: childEnv(),
     });
     const entry = { proc, buf: '' };
     ptys.set(id, entry);
@@ -164,7 +190,7 @@ ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd }) => {
       ptys.delete(id);
       send('pty-exit', { id, exitCode });
     });
-    return { ok: true, shell: { id: sh.id, name: sh.name } };
+    return { ok: true, shell: { id: sh.id, name: sh.name }, cwd: startDir };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -211,6 +237,12 @@ ipcMain.handle('init', () => ({
 ipcMain.on('save-settings', (e, s) => writeJson('settings.json', s));
 ipcMain.on('save-session', (e, s) => { writeJson('session.json', s); e.returnValue = true; });
 ipcMain.on('set-title', (e, t) => { if (win) win.setTitle(t); });
+ipcMain.handle('pick-folder', async (e, start) => {
+  const r = await dialog.showOpenDialog(win, { title: 'Projektordner für Claude wählen', defaultPath: start || os.homedir(), properties: ['openDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.on('flash', (e, on) => { if (win && !win.isDestroyed()) win.flashFrame(!!on); });
+ipcMain.on('focus-window', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());

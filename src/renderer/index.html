@@ -17,6 +17,9 @@
     <button class="icon-btn small" id="shell-pick" title="Shell wählen">
       <svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>
     </button>
+    <button class="claude-btn" id="claude-btn" title="Claude-Session starten (Ctrl+Shift+N)">
+      <svg viewBox="0 0 16 16"><path d="M8 2v12M2.8 5l10.4 6M2.8 11l10.4-6"/></svg>Claude
+    </button>
   </div>
   <div class="drag-space"></div>
   <button class="icon-btn" id="open-settings" title="Einstellungen (Ctrl+,)">
@@ -55,6 +58,8 @@
       <label class="setting"><span>Rechtsklick</span>
         <select id="s-rclick"><option value="smart">Kopieren / Einfügen</option><option value="menu">Kontextmenü</option></select>
       </label>
+      <label class="setting"><span>Shell für Claude</span><select id="s-cshell"></select></label>
+      <label class="setting check"><span>Benachrichtigen, wenn Claude fertig ist</span><input id="s-notify" type="checkbox" /></label>
       <label class="setting check"><span>Beim Markieren kopieren</span><input id="s-cos" type="checkbox" /></label>
       <label class="setting check"><span>Tabs beim Start wiederherstellen</span><input id="s-restore" type="checkbox" /></label>
 
@@ -62,6 +67,8 @@
       <dl class="keys">
         <dt>Ctrl+C</dt><dd>Kopieren (wenn markiert), sonst Abbrechen</dd>
         <dt>Ctrl+V</dt><dd>Einfügen</dd>
+        <dt>Ctrl+Shift+N</dt><dd>Neue Claude-Session</dd>
+        <dt>Ctrl+Shift+G</dt><dd>Panes als Raster anordnen</dd>
         <dt>Ctrl+Shift+T</dt><dd>Neuer Tab</dd>
         <dt>Ctrl+Shift+D / E</dt><dd>Rechts / unten teilen</dd>
         <dt>Ctrl+Shift+W</dt><dd>Pane schließen</dd>

@@ -62,11 +62,25 @@ function termOptions() {
   };
 }
 
-function createPane(tab, shellId) {
+const ICONS = {
+  splitRight: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M8 3v10"/></svg>',
+  splitDown: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 8h11"/></svg>',
+  zoom: '<svg viewBox="0 0 16 16"><path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/></svg>',
+  close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+};
+
+// opts: { shellId, cwd, command, kind: 'shell' | 'claude' }
+function createPane(tab, opts = {}) {
   const id = ++paneSeq;
+  const shellId = opts.shellId || settings.defaultShell;
   const root = el('div', 'pane');
+  const head = el('div', 'ph');
+  head.innerHTML = `<span class="dot"></span><span class="pt"></span><span class="pf"></span><span class="ptime"></span>
+    <span class="pa">${['splitRight', 'splitDown', 'zoom', 'close'].map((a) => `<button data-a="${a}">${ICONS[a]}</button>`).join('')}</span>`;
+  const btnTitles = { splitRight: 'Rechts teilen (Ctrl+Shift+D)', splitDown: 'Unten teilen (Ctrl+Shift+E)', zoom: 'Maximieren (Ctrl+Shift+Enter)', close: 'Schließen (Ctrl+Shift+W)' };
+  head.querySelectorAll('button').forEach((b) => { b.title = btnTitles[b.dataset.a]; });
   const host = el('div', 'host');
-  root.appendChild(host);
+  root.append(head, host);
 
   const term = new Terminal(termOptions());
   const fit = new FitAddon.FitAddon();
@@ -79,18 +93,33 @@ function createPane(tab, shellId) {
 
   const pane = {
     id, tab, shellId, shellName: shellLabel(shellId), title: '',
-    term, fit, search, el: root, host,
-    opened: false, spawned: false, exited: false, closed: false,
+    cwd: opts.cwd || null, command: opts.command || null, kind: opts.kind || 'shell',
+    term, fit, search, el: root, head, host,
+    opened: false, spawned: false, exited: false, closed: false, touched: false,
+    status: 'idle', lastIn: 0, lastResize: 0, lastActive: 0, workStart: 0, spawnedAt: 0, lastNotify: 0,
   };
   panes.set(id, pane);
+  updateHeader(pane);
+
+  head.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-a]');
+    if (!b) return;
+    if (b.dataset.a === 'zoom') { focusPane(pane); toggleZoom(); } else runAction(b.dataset.a, pane);
+  });
+  head.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) { focusPane(pane); toggleZoom(); } });
 
   term.attachCustomKeyEventHandler((e) => onTermKey(e, pane));
   term.onData((d) => {
     if (pane.exited) { if (d === '\r') closePane(pane); return; }
+    pane.lastIn = Date.now();
     api.input(id, d);
   });
-  term.onResize(({ cols, rows }) => api.resize(id, cols, rows));
-  term.onTitleChange((t) => { pane.title = t; renderTabBar(); });
+  term.onResize(({ cols, rows }) => { pane.lastResize = Date.now(); api.resize(id, cols, rows); });
+  term.onTitleChange((t) => { pane.title = t; updateHeader(pane); renderTabBar(); });
+  // Claude Code (and other tools) signal "I need you" via bell or OSC 9 / 777 notifications
+  term.onBell(() => needsYou(pane, 'bell'));
+  term.parser.registerOscHandler(9, () => { needsYou(pane, 'bell'); return true; });
+  term.parser.registerOscHandler(777, () => { needsYou(pane, 'bell'); return true; });
   term.onSelectionChange(() => {
     if (settings.copyOnSelect && term.hasSelection()) api.clipWrite(term.getSelection());
   });
@@ -138,15 +167,90 @@ function fitPane(pane) {
 
 async function spawnPty(pane) {
   pane.spawned = true;
-  const r = await api.spawn({ id: pane.id, shellId: pane.shellId, cols: pane.term.cols, rows: pane.term.rows });
+  const r = await api.spawn({ id: pane.id, shellId: pane.shellId, cols: pane.term.cols, rows: pane.term.rows, cwd: pane.cwd, command: pane.command });
   if (!r.ok) {
     pane.exited = true;
+    setStatus(pane, 'exited');
     pane.term.write(`\x1b[31mShell konnte nicht gestartet werden: ${r.error}\x1b[0m\r\n\x1b[90m[Enter schließt das Pane]\x1b[0m`);
     return;
   }
+  pane.spawnedAt = Date.now();
   pane.shellId = r.shell.id;
   pane.shellName = r.shell.name;
+  pane.cwd = r.cwd;
+  updateHeader(pane);
   renderTabBar();
+}
+
+// =====================================================================
+// status: working / idle / attention — derived from output activity
+// =====================================================================
+const IDLE_AFTER_MS = 2500;   // no output for this long => no longer working
+const MIN_WORK_MS = 3000;     // only report "fertig" after real work, not after a prompt redraw
+
+function noteOutput(p) {
+  const now = Date.now();
+  // ignore output that is just the echo of typing, a resize redraw or shell startup
+  if (now - p.lastIn < 400 || now - p.lastResize < 800 || !p.spawnedAt || now - p.spawnedAt < 1500) return;
+  if (p.status !== 'working') { p.workStart = now; setStatus(p, 'working'); }
+  p.lastActive = now;
+}
+
+const isWatched = (p) => document.hasFocus() && p.tab === activeTab && p.tab.activePane === p.id;
+
+function needsYou(p, reason) {
+  if (p.closed) return;
+  if (isWatched(p)) { setStatus(p, 'idle'); return; }
+  setStatus(p, 'attention');
+  if (document.hasFocus()) return;
+  api.flash(true);
+  const now = Date.now();
+  if (!settings.notify || now - p.lastNotify < 10000) return;
+  p.lastNotify = now;
+  const n = new Notification(`${paneLabel(p)} ${reason === 'bell' ? 'braucht dich' : 'ist fertig'}`, { body: p.cwd || '', silent: false });
+  n.onclick = () => { api.focusWindow(); activateTab(p.tab); focusPane(p); };
+}
+
+function setStatus(p, status) {
+  if (p.status === status) return;
+  p.status = status;
+  p.el.dataset.status = status;
+  updateHeader(p);
+  renderTabBar();
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const p of panes.values()) {
+    if (p.status !== 'working') continue;
+    if (now - p.lastActive > IDLE_AFTER_MS) {
+      if (p.lastActive - p.workStart >= MIN_WORK_MS) needsYou(p, 'done'); else setStatus(p, 'idle');
+    } else updateHeader(p);
+  }
+}, 500);
+
+window.addEventListener('focus', () => {
+  api.flash(false);
+  const p = activePane();
+  if (p && p.status === 'attention') setStatus(p, 'idle');
+});
+
+function paneLabel(p) {
+  const t = cleanTitle(p.title);
+  if (t && !/^(powershell|pwsh|cmd|bash|wsl|claude)$/i.test(t)) return t;
+  return p.kind === 'claude' ? 'Claude' : p.shellName;
+}
+const folderName = (dir) => (dir ? dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir : '');
+const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function updateHeader(p) {
+  const h = p.head;
+  h.querySelector('.pt').textContent = paneLabel(p);
+  const pf = h.querySelector('.pf');
+  pf.textContent = folderName(p.cwd);
+  pf.title = p.cwd || '';
+  const time = { working: () => fmtDur(Date.now() - p.workStart), attention: () => 'fertig', exited: () => 'beendet' }[p.status];
+  h.querySelector('.ptime').textContent = time ? time() : '';
 }
 
 function destroyPane(pane) {
@@ -164,6 +268,7 @@ function focusPane(pane, focusTerm = true) {
   const tab = pane.tab;
   tab.activePane = pane.id;
   leaves(tab.root).forEach((p) => p.el.classList.toggle('active', p === pane));
+  if (pane.status === 'attention') setStatus(pane, 'idle');
   if (focusTerm && pane.opened) pane.term.focus();
   if (tab === activeTab) updateWindowTitle();
   renderTabBar();
@@ -176,7 +281,8 @@ function splitPane(pane, dir) {
   const tab = pane.tab;
   const found = findNode(tab.root, pane.id);
   if (!found) return;
-  const fresh = createPane(tab, pane.shellId);
+  // splitting a Claude pane gives a plain shell in the same project folder
+  const fresh = createPane(tab, { shellId: pane.kind === 'claude' ? settings.defaultShell : pane.shellId, cwd: pane.cwd });
   const node = found.node;
   delete node.paneId;
   Object.assign(node, { type: 'split', dir, ratio: 0.5, a: leaf(pane.id), b: leaf(fresh.id) });
@@ -279,6 +385,7 @@ function runAction(action, pane = activePane()) {
 // =====================================================================
 function onTermKey(e, pane) {
   if (e.type !== 'keydown') return true;
+  pane.touched = true; // only real typing counts — xterm also sends automatic replies via onData
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey && !e.altKey;
 
@@ -307,6 +414,8 @@ function handleShortcut(e) {
       case 'a': activePane()?.term.selectAll(); return true;
       case 'enter': toggleZoom(); return true;
       case 'tab': cycleTab(-1); return true;
+      case 'n': addClaudeSession(); return true;
+      case 'g': if (activeTab) regrid(activeTab); return true;
     }
   }
   if (ctrl && !shift && !alt) {
@@ -329,7 +438,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('.xterm')) return; // handled by onTermKey
   if (e.key === 'Escape') {
     if (!$('#settings').hidden) { closeSettings(); return; }
-    if (!$('#shell-menu').hidden) { hideShellMenu(); return; }
+    if (!$('#shell-menu').hidden) { hideMenu(); return; }
   }
   if (e.target.matches('input, select, textarea')) return;
   if (handleShortcut(e)) e.preventDefault();
@@ -347,14 +456,14 @@ function setFontSize(size) {
 // =====================================================================
 function shellLabel(id) { return (SHELLS.find((s) => s.id === id) || SHELLS[0] || { name: 'Shell' }).name; }
 
-function newTab(shellId = settings.defaultShell, layout = null, title = null, activate = true) {
+function newTab(opts = {}, layout = null, title = null, activate = true) {
   const tab = { id: ++tabSeq, root: null, activePane: null, zoomed: null, customTitle: title || null, view: el('div', 'tab-view') };
   tab.view.hidden = true;
   $('#workspace').appendChild(tab.view);
   tabs.push(tab);
   const build = (l) => (l && l.dir
     ? { type: 'split', dir: l.dir, ratio: l.ratio || 0.5, a: build(l.a), b: build(l.b) }
-    : leaf(createPane(tab, (l && l.shell) || shellId).id));
+    : leaf(createPane(tab, l ? restoreOpts(l) : opts).id));
   tab.root = build(layout);
   tab.activePane = leaves(tab.root)[0].id;
   renderTab(tab);
@@ -369,6 +478,7 @@ function activateTab(tab) {
   updateWindowTitle();
   closeSearch(false);
   const p = panes.get(tab.activePane);
+  if (p) focusPane(p, false);
   requestAnimationFrame(() => { if (p && p.opened) p.term.focus(); });
 }
 
@@ -437,17 +547,17 @@ function buildNode(node) {
 
 function cleanTitle(t) {
   if (!t) return '';
-  t = t.replace(/^Administrator:\s*/i, '').trim();
+  // drop "Administrator:" and leading status glyphs like Claude's ✳ / spinner — the dot shows status
+  t = t.replace(/^Administrator:\s*/i, '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
   if (/\.exe$/i.test(t) || /^[a-z]:\\/i.test(t)) t = t.split(/[\\/]/).pop().replace(/\.exe$/i, '');
   return t;
 }
 function tabLabel(tab) {
   if (tab.customTitle) return tab.customTitle;
+  const all = leaves(tab.root);
+  if (all.filter((p) => p.kind === 'claude').length > 1) return 'Claude';
   const p = panes.get(tab.activePane);
-  if (!p) return 'Terminal';
-  const t = cleanTitle(p.title);
-  // shells that only report their own exe name get the friendly shell name instead
-  return t && !/^(powershell|pwsh|cmd|bash|wsl)$/i.test(t) ? t : p.shellName;
+  return p ? paneLabel(p) : 'Terminal';
 }
 function updateWindowTitle() { if (activeTab) api.setTitle(`${tabLabel(activeTab)} — MultiTerm`); }
 
@@ -461,8 +571,11 @@ function renderTabBar() {
     const label = el('span', 'label');
     label.textContent = tabLabel(tab);
     t.title = label.textContent + '\nDoppelklick: umbenennen · Mittelklick: schließen';
+    const all = leaves(tab.root);
+    const state = all.some((p) => p.status === 'attention') ? 'attention' : all.some((p) => p.status === 'working') ? 'working' : '';
+    if (state) t.appendChild(el('span', `tdot ${state}`));
     t.appendChild(label);
-    const n = leaves(tab.root).length;
+    const n = all.length;
     if (n > 1) { const c = el('span', 'count'); c.textContent = tab.zoomed ? `${n} ⤢` : n; t.appendChild(c); }
     const x = el('button', 'close');
     x.innerHTML = '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
@@ -501,29 +614,111 @@ function startRename(tab, tabEl, label) {
 }
 
 // =====================================================================
-// shell picker
+// menus (shell picker + Claude launcher)
 // =====================================================================
-function showShellMenu() {
+// items: { label, hint, onClick, extra: { label, title, onClick } } | 'sep' | { header }
+let menuAnchor = null;
+function showMenu(anchor, items) {
   const menu = $('#shell-menu');
   menu.replaceChildren();
-  for (const s of SHELLS) {
-    const b = el('button');
-    b.innerHTML = `<span></span><span class="hint">${s.id === settings.defaultShell ? 'Standard' : ''}</span>`;
-    b.firstChild.textContent = s.name;
-    b.addEventListener('click', () => { hideShellMenu(); newTab(s.id); });
-    menu.appendChild(b);
+  for (const it of items) {
+    if (it === 'sep') { menu.appendChild(el('div', 'sep')); continue; }
+    if (it.header) { const h = el('div', 'mhead'); h.textContent = it.header; menu.appendChild(h); continue; }
+    const row = el('div', 'mrow');
+    const b = el('button', 'mmain');
+    const l = el('span', 'mlabel'); l.textContent = it.label;
+    b.appendChild(l);
+    if (it.hint) { const h = el('span', 'hint'); h.textContent = it.hint; b.appendChild(h); }
+    if (it.title) b.title = it.title;
+    b.addEventListener('click', () => { hideMenu(); it.onClick(); });
+    row.appendChild(b);
+    if (it.extra) {
+      const x = el('button', 'mextra');
+      x.textContent = it.extra.label;
+      x.title = it.extra.title || '';
+      x.addEventListener('click', () => { hideMenu(); it.extra.onClick(); });
+      row.appendChild(x);
+    }
+    menu.appendChild(row);
   }
-  const r = $('#shell-pick').getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, innerWidth - 200)}px`;
-  menu.style.top = `${r.bottom + 6}px`;
+  menuAnchor = anchor;
   menu.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${r.bottom + 6}px`;
 }
-function hideShellMenu() { $('#shell-menu').hidden = true; }
+function hideMenu() { $('#shell-menu').hidden = true; menuAnchor = null; }
+function toggleMenu(anchor, items) { if (menuAnchor === anchor) hideMenu(); else showMenu(anchor, items()); }
 document.addEventListener('mousedown', (e) => {
-  if (!$('#shell-menu').hidden && !e.target.closest('#shell-menu, #shell-pick')) hideShellMenu();
+  if (menuAnchor && !e.target.closest('#shell-menu') && !menuAnchor.contains(e.target)) hideMenu();
 });
+
+const shellItems = () => SHELLS.map((s) => ({
+  label: s.name, hint: s.id === settings.defaultShell ? 'Standard' : '', onClick: () => newTab({ shellId: s.id }),
+}));
+
+const claudeItems = () => {
+  const items = [
+    { label: 'Neue Session in Ordner…', hint: 'Ctrl+Shift+N', onClick: () => addClaudeSession() },
+    { label: 'Raster anordnen', hint: 'Ctrl+Shift+G', onClick: () => activeTab && regrid(activeTab) },
+  ];
+  const recent = (settings.recentFolders || []).slice(0, 8);
+  if (recent.length) {
+    items.push('sep', { header: 'Zuletzt' });
+    for (const dir of recent) {
+      items.push({
+        label: folderName(dir), title: dir, onClick: () => addClaudeSession(dir),
+        extra: { label: 'fortsetzen', title: 'claude --continue (letzte Unterhaltung in diesem Ordner)', onClick: () => addClaudeSession(dir, true) },
+      });
+    }
+  }
+  return items;
+};
+
 $('#new-tab').addEventListener('click', () => newTab());
-$('#shell-pick').addEventListener('click', () => ($('#shell-menu').hidden ? showShellMenu() : hideShellMenu()));
+$('#shell-pick').addEventListener('click', (e) => toggleMenu(e.currentTarget, shellItems));
+$('#claude-btn').addEventListener('click', (e) => toggleMenu(e.currentTarget, claudeItems));
+
+// =====================================================================
+// Claude sessions + grid
+// =====================================================================
+async function addClaudeSession(cwd, resume = false) {
+  if (!cwd) {
+    cwd = await api.pickFolder((settings.recentFolders || [])[0]);
+    if (!cwd) return;
+  }
+  settings.recentFolders = [cwd, ...(settings.recentFolders || []).filter((d) => d.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
+  saveSettings();
+  const opts = { shellId: settings.claudeShell, cwd, command: resume ? 'claude --continue' : 'claude', kind: 'claude' };
+
+  const tab = activeTab;
+  if (!tab) { newTab(opts); return; }
+  const current = leaves(tab.root);
+  const fresh = createPane(tab, opts);
+  if (current.length === 1 && current[0].kind !== 'claude' && !current[0].touched) {
+    // the tab only holds an unused shell: replace it instead of squeezing next to it
+    tab.root = leaf(fresh.id);
+    destroyPane(current[0]);
+    renderTab(tab);
+  } else {
+    regrid(tab, [...current, fresh]);
+  }
+  focusPane(fresh);
+}
+
+// Even grid: 2 → side by side, 3 → three columns, 4 → 2×2, 5–6 → 3×2, 7–9 → 3×3 ...
+function regrid(tab, list = leaves(tab.root)) {
+  const n = list.length;
+  if (!n) return;
+  const cols = n <= 3 ? n : Math.ceil(Math.sqrt(n));
+  const chain = (nodes, dir) => (nodes.length === 1 ? nodes[0]
+    : { type: 'split', dir, ratio: 1 / nodes.length, a: nodes[0], b: chain(nodes.slice(1), dir) });
+  const rows = [];
+  for (let i = 0; i < n; i += cols) rows.push(chain(list.slice(i, i + cols).map((p) => leaf(p.id)), 'row'));
+  tab.root = chain(rows, 'col');
+  tab.zoomed = null;
+  renderTab(tab);
+}
 
 // =====================================================================
 // search
@@ -597,9 +792,12 @@ function applySettings() {
 const saveSettings = () => api.saveSettings(settings);
 
 function openSettings() {
-  const sel = $('#s-shell');
-  sel.replaceChildren(...SHELLS.map((s) => { const o = el('option'); o.value = s.id; o.textContent = s.name; return o; }));
-  sel.value = settings.defaultShell;
+  for (const [id, key] of [['#s-shell', 'defaultShell'], ['#s-cshell', 'claudeShell']]) {
+    const sel = $(id);
+    sel.replaceChildren(...SHELLS.map((s) => { const o = el('option'); o.value = s.id; o.textContent = s.name; return o; }));
+    sel.value = settings[key];
+  }
+  $('#s-notify').checked = settings.notify;
   $('#s-font').value = settings.fontFamily;
   $('#s-size').value = settings.fontSize;
   $('#s-cursor').value = settings.cursorStyle;
@@ -613,6 +811,8 @@ function closeSettings() { $('#settings').hidden = true; activePane()?.term.focu
 const bindSetting = (sel, key, read = (e) => e.value) =>
   $(sel).addEventListener('change', (ev) => { settings[key] = read(ev.target); applySettings(); saveSettings(); });
 bindSetting('#s-shell', 'defaultShell');
+bindSetting('#s-cshell', 'claudeShell');
+bindSetting('#s-notify', 'notify', (e) => e.checked);
 bindSetting('#s-font', 'fontFamily', (e) => e.value.trim() || "'Cascadia Mono', Consolas, monospace");
 bindSetting('#s-size', 'fontSize', (e) => Math.max(8, Math.min(32, +e.value || 14)));
 bindSetting('#s-cursor', 'cursorStyle');
@@ -634,17 +834,36 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 1100);
 }
 
-api.onData(({ id, data }) => { const p = panes.get(id); if (p) p.term.write(data); });
+api.onData(({ id, data }) => { const p = panes.get(id); if (p) { p.term.write(data); noteOutput(p); } });
 api.onExit(({ id, exitCode }) => {
   const p = panes.get(id);
   if (!p || p.closed) return;
   if (!exitCode) { closePane(p); return; }
   p.exited = true;
+  setStatus(p, 'exited');
   p.term.write(`\r\n\x1b[90m[Prozess beendet mit Code ${exitCode} – Enter schließt das Pane]\x1b[0m`);
 });
 
+// Restored Claude panes continue their last conversation. If several panes share a
+// folder, `--continue` would open the same conversation twice, so they get the picker.
+let restoreFolderCount = new Map();
+function countClaudeFolders(layouts) {
+  const m = new Map();
+  const walk = (l) => { if (!l) return; if (l.dir) { walk(l.a); walk(l.b); } else if (l.kind === 'claude' && l.cwd) m.set(l.cwd, (m.get(l.cwd) || 0) + 1); };
+  layouts.forEach(walk);
+  return m;
+}
+function restoreOpts(l) {
+  if (l.kind !== 'claude') return { shellId: l.shell, cwd: l.cwd };
+  const flag = (restoreFolderCount.get(l.cwd) || 0) > 1 ? '--resume' : '--continue';
+  return { shellId: l.shell, cwd: l.cwd, kind: 'claude', command: `claude ${flag}` };
+}
+
 function serialize(node) {
-  if (node.type === 'leaf') return { shell: panes.get(node.paneId)?.shellId };
+  if (node.type === 'leaf') {
+    const p = panes.get(node.paneId);
+    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind } : {};
+  }
   return { dir: node.dir, ratio: +node.ratio.toFixed(3), a: serialize(node.a), b: serialize(node.b) };
 }
 window.addEventListener('beforeunload', () => {
@@ -656,11 +875,14 @@ window.addEventListener('beforeunload', () => {
   SHELLS = boot.shells;
   settings = boot.settings;
   if (!SHELLS.some((s) => s.id === settings.defaultShell)) settings.defaultShell = SHELLS[0].id;
+  if (!SHELLS.some((s) => s.id === settings.claudeShell)) settings.claudeShell = settings.defaultShell;
+  if (settings.notify && Notification.permission === 'default') Notification.requestPermission();
   try { await document.fonts.load(`${settings.fontSize}px ${settings.fontFamily}`); } catch {}
 
   const ses = boot.session;
   if (settings.restoreSession && ses && Array.isArray(ses.tabs) && ses.tabs.length) {
-    for (const t of ses.tabs) newTab(settings.defaultShell, t.layout, t.title, false);
+    restoreFolderCount = countClaudeFolders(ses.tabs.map((t) => t.layout));
+    for (const t of ses.tabs) newTab({}, t.layout, t.title, false);
     activateTab(tabs[Math.max(0, Math.min(ses.active | 0, tabs.length - 1))]);
   } else {
     newTab();
