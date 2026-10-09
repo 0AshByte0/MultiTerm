@@ -10,10 +10,28 @@
   "build": {
     "appId": "io.multiterm.app",
     "productName": "MultiTerm",
-    "directories": { "output": "dist" },
-    "files": ["src/**/*", "node_modules/**/*"],
-    "asarUnpack": ["node_modules/@lydell/**/*"],
-    "win": { "target": "nsis", "icon": "build/icon.ico", "signAndEditExecutable": false }
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "node_modules/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/@lydell/**/*"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "npmRebuild": false,
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "MultiTerm"
+    }
   },
   "dependencies": {
     "@lydell/node-pty": "^1.0.2",
