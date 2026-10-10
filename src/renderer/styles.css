@@ -1,5 +1,6 @@
 :root {
   --bg: #0e1014;
+  --chrome: #08090c;
   --surface: #14171c;
   --surface-2: #1a1e25;
   --border: #23272f;
@@ -18,17 +19,19 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 /* ---------- title bar / tabs ---------- */
-.titlebar { height: 38px; flex: none; display: flex; align-items: center; gap: 2px; padding-left: 8px; -webkit-app-region: drag; border-bottom: 1px solid var(--border); }
+.titlebar { height: 38px; flex: none; display: flex; align-items: center; gap: 2px; padding-left: 8px; -webkit-app-region: drag; background: var(--chrome); box-shadow: inset 0 -1px 0 var(--border); }
 .titlebar > *:not(.drag-space):not(.overlay-space) { -webkit-app-region: no-drag; }
 .drag-space { flex: 1; min-width: 40px; height: 100%; }
 .overlay-space { width: 140px; flex: none; }
 
-.tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs { align-self: stretch; display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { position: relative; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px 0 12px; border-radius: 6px; color: var(--muted); max-width: 220px; min-width: 90px; flex: none; transition: background .12s, color .12s; }
+/* inactive tabs are quiet pills; the active one is a "folder tab" that merges into the workspace below */
+.tab { position: relative; display: flex; align-items: center; gap: 8px; height: 26px; margin-bottom: 5px; padding: 0 6px 0 12px; border-radius: 6px; color: var(--muted); max-width: 220px; min-width: 90px; flex: none; transition: background .12s, color .12s; }
 .tab:hover { background: var(--surface); color: var(--text); }
-.tab.active { background: var(--surface-2); color: var(--text); }
-.tab.active::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: -5px; height: 2px; border-radius: 2px; background: var(--accent); }
+.tab.active { height: 32px; margin-bottom: 0; padding-bottom: 1px; border-radius: 8px 8px 0 0; color: #e8ebf1; font-weight: 600;
+  background: linear-gradient(#7aa2f714, transparent 70%) var(--bg); box-shadow: inset 1px 0 0 var(--border), inset -1px 0 0 var(--border), inset 0 1px 0 var(--border); }
+.tab.active::before { content: ''; position: absolute; left: 10px; right: 10px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent); box-shadow: 0 0 8px #7aa2f799; }
 .tab .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab .count { font-size: 11px; color: var(--muted); }
 .tab input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 4px; outline: none; }

@@ -77,7 +77,7 @@ function createWindow() {
     minHeight: 320,
     backgroundColor: '#0e1014',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#0e1014', symbolColor: '#8b93a3', height: 38 },
+    titleBarOverlay: { color: '#08090c', symbolColor: '#8b93a3', height: 38 },
     icon: ICON,
     show: false,
     webPreferences: {
@@ -197,7 +197,7 @@ ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd, command }) => {
       ptys.delete(id);
       send('pty-exit', { id, exitCode });
     });
-    return { ok: true, shell: { id: sh.id, name: sh.name }, cwd: startDir };
+    return { ok: true, shell: { id: sh.id, name: sh.name }, cwd: startDir, home: os.homedir() };
   } catch (err) {
     return { ok: false, error: err.message };
   }

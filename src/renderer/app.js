@@ -184,6 +184,7 @@ async function spawnPty(pane) {
   pane.shellId = r.shell.id;
   pane.shellName = r.shell.name;
   pane.cwd = r.cwd;
+  if (r.home) homeDir = r.home;
   updateHeader(pane);
   renderTabBar();
 }
@@ -255,7 +256,14 @@ function paneLabel(p) {
   if (t && !/^(powershell|pwsh|cmd|bash|wsl|claude)$/i.test(t)) return t;
   return p.kind === 'claude' ? 'Claude' : p.shellName;
 }
-const folderName = (dir) => (dir ? dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir : '');
+// the home folder shows as "~" instead of the user name, which says nothing about the pane
+let homeDir = '';
+const trimDir = (dir) => dir.replace(/[\\/]+$/, '').toLowerCase();
+const folderName = (dir) => {
+  if (!dir) return '';
+  if (homeDir && trimDir(dir) === trimDir(homeDir)) return '~';
+  return dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
+};
 const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 function updateHeader(p) {
