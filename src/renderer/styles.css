@@ -70,8 +70,13 @@ body.resizing-col { cursor: row-resize; }
 body.resizing-row .pane, body.resizing-col .pane { pointer-events: none; }
 
 .pane { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: 6px; background: var(--bg); outline: 1px solid transparent; outline-offset: -1px; transition: outline-color .12s; overflow: hidden; }
-.multi .pane.active { outline-color: #2c3445; }
-.multi .pane:not(.active) .xterm { opacity: .82; transition: opacity .15s; }
+/* with several panes the active one gets a soft accent frame + glowing top edge, the others step back */
+.multi .pane.active { outline-color: #7aa2f75c; box-shadow: 0 0 14px #7aa2f71a; }
+.multi .pane.active::before { content: ''; position: absolute; left: 10px; right: 10px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent); box-shadow: 0 0 8px #7aa2f799; z-index: 3; pointer-events: none; }
+.multi .pane.active .ph { background: linear-gradient(#7aa2f714, transparent) var(--surface-2); }
+.multi .pane.active .ph .pt { font-weight: 600; color: #e8ebf1; }
+.multi .pane:not(.active) .ph { opacity: .7; }
+.multi .pane:not(.active) .xterm { opacity: .6; transition: opacity .15s; }
 .pane[data-status=attention] { outline-color: #e0af6870; }
 .pane .host { flex: 1; min-height: 0; padding: 4px 4px 4px 10px; }
 
