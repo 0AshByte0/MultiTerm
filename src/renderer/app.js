@@ -3,19 +3,57 @@
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
 
-const THEME = {
-  background: '#0e1014', foreground: '#c9ced8',
-  cursor: '#7aa2f7', cursorAccent: '#0e1014',
-  selectionBackground: '#3a4a6b', selectionInactiveBackground: '#2a3242',
-  black: '#1a1e25', red: '#f7768e', green: '#9ece6a', yellow: '#e0af68',
-  blue: '#7aa2f7', magenta: '#bb9af7', cyan: '#7dcfff', white: '#c0c6d2',
-  brightBlack: '#5c6475', brightRed: '#ff8fa3', brightGreen: '#b3e08a', brightYellow: '#f0c27f',
-  brightBlue: '#94b6ff', brightMagenta: '#cdb2ff', brightCyan: '#9fdcff', brightWhite: '#e6e9ef',
+const THEMES = {
+  nacht: {
+    name: 'Nacht',
+    term: {
+      background: '#0e1014', foreground: '#c9ced8',
+      cursor: '#7aa2f7', cursorAccent: '#0e1014',
+      selectionBackground: '#3a4a6b', selectionInactiveBackground: '#2a3242',
+      black: '#1a1e25', red: '#f7768e', green: '#9ece6a', yellow: '#e0af68',
+      blue: '#7aa2f7', magenta: '#bb9af7', cyan: '#7dcfff', white: '#c0c6d2',
+      brightBlack: '#5c6475', brightRed: '#ff8fa3', brightGreen: '#b3e08a', brightYellow: '#f0c27f',
+      brightBlue: '#94b6ff', brightMagenta: '#cdb2ff', brightCyan: '#9fdcff', brightWhite: '#e6e9ef',
+    },
+    search: {
+      matchBackground: '#3b4261', matchBorder: '#3b4261', matchOverviewRuler: '#7aa2f7',
+      activeMatchBackground: '#7aa2f755', activeMatchBorder: '#7aa2f7', activeMatchColorOverviewRuler: '#ff9e64',
+    },
+  },
+  graphit: {
+    name: 'Graphit',
+    term: {
+      background: '#161616', foreground: '#d4d4d4',
+      cursor: '#e5b567', cursorAccent: '#161616',
+      selectionBackground: '#44403a', selectionInactiveBackground: '#33312e',
+      black: '#242424', red: '#e06c6c', green: '#a3be8c', yellow: '#e5b567',
+      blue: '#8fb0d9', magenta: '#c49ac4', cyan: '#8cc4bc', white: '#c8c8c8',
+      brightBlack: '#6e6e6e', brightRed: '#f08a8a', brightGreen: '#bcd4a6', brightYellow: '#f2cb8b',
+      brightBlue: '#abc7e8', brightMagenta: '#d9b6d9', brightCyan: '#a8dbd3', brightWhite: '#f0f0f0',
+    },
+    search: {
+      matchBackground: '#55503f', matchBorder: '#55503f', matchOverviewRuler: '#e5b567',
+      activeMatchBackground: '#e5b56755', activeMatchBorder: '#e5b567', activeMatchColorOverviewRuler: '#e5b567',
+    },
+  },
+  hell: {
+    name: 'Hell',
+    term: {
+      background: '#fbfbfa', foreground: '#2e3338',
+      cursor: '#2f5fc4', cursorAccent: '#fbfbfa',
+      selectionBackground: '#c6d6f5', selectionInactiveBackground: '#dfe5f0',
+      black: '#2e3338', red: '#b3263c', green: '#2e7a32', yellow: '#8a6100',
+      blue: '#2f5fc4', magenta: '#8240b8', cyan: '#0f7485', white: '#d8dadd',
+      brightBlack: '#666d76', brightRed: '#cc3550', brightGreen: '#3a8f3f', brightYellow: '#a07300',
+      brightBlue: '#4574d6', brightMagenta: '#9650cc', brightCyan: '#178a9e', brightWhite: '#ffffff',
+    },
+    search: {
+      matchBackground: '#f3e3a6', matchBorder: '#d9c26a', matchOverviewRuler: '#2f5fc4',
+      activeMatchBackground: '#f2c94c', activeMatchBorder: '#b8901a', activeMatchColorOverviewRuler: '#b3263c',
+    },
+  },
 };
-const SEARCH_DECOR = {
-  matchBackground: '#3b4261', matchBorder: '#3b4261', matchOverviewRuler: '#7aa2f7',
-  activeMatchBackground: '#7aa2f755', activeMatchBorder: '#7aa2f7', activeMatchColorOverviewRuler: '#ff9e64',
-};
+const theme = () => THEMES[settings.theme] || THEMES.nacht;
 
 let SHELLS = [];
 let settings = {};
@@ -53,7 +91,7 @@ function termOptions() {
     cursorBlink: true,
     cursorInactiveStyle: 'outline',
     scrollback: settings.scrollback,
-    theme: THEME,
+    theme: theme().term,
     allowProposedApi: true,
     rightClickSelectsWord: false,
     drawBoldTextInBrightColors: true,
@@ -69,7 +107,7 @@ const ICONS = {
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
 };
 
-// opts: { shellId, cwd, command, kind: 'shell' | 'claude' }
+// opts: { shellId, cwd, command, kind: 'shell' | 'claude', sessionId }
 function createPane(tab, opts = {}) {
   const id = ++paneSeq;
   const shellId = opts.shellId || settings.defaultShell;
@@ -78,7 +116,7 @@ function createPane(tab, opts = {}) {
   head.innerHTML = `<span class="dot"></span><span class="pt"></span><span class="pf"></span><span class="ptime"></span>
     <span class="pa">${['splitRight', 'splitDown', 'zoom', 'close'].map((a) => `<button data-a="${a}">${ICONS[a]}</button>`).join('')}</span>`;
   const btnTitles = { splitRight: 'Rechts teilen (Ctrl+Shift+D)', splitDown: 'Unten teilen (Ctrl+Shift+E)', zoom: 'Maximieren (Ctrl+Shift+Enter)', close: 'Schließen (Ctrl+Shift+W)' };
-  head.querySelectorAll('button').forEach((b) => { b.title = btnTitles[b.dataset.a]; });
+  head.querySelectorAll('button').forEach((b) => { b.title = btnTitles[b.dataset.a]; b.setAttribute('aria-label', btnTitles[b.dataset.a]); });
   const host = el('div', 'host');
   root.append(head, host);
 
@@ -95,8 +133,10 @@ function createPane(tab, opts = {}) {
     id, tab, shellId, shellName: shellLabel(shellId), title: '',
     cwd: opts.cwd || null, command: opts.command || null, kind: opts.kind || 'shell',
     term, fit, search, el: root, head, host,
+    sessionId: opts.sessionId || null,
+    hooked: false, // Claude reports its state through hooks, so the output heuristic stays out of it
     opened: false, spawned: false, exited: false, closed: false, touched: false,
-    status: 'idle', lastIn: 0, lastResize: 0, lastActive: 0, workStart: 0, spawnedAt: 0, lastNotify: 0,
+    status: 'idle', lastIn: 0, lastOutput: 0, lastResize: 0, lastActive: 0, workStart: 0, spawnedAt: 0, lastNotify: 0,
   };
   panes.set(id, pane);
   updateHeader(pane);
@@ -107,6 +147,7 @@ function createPane(tab, opts = {}) {
     if (b.dataset.a === 'zoom') { focusPane(pane); toggleZoom(); } else runAction(b.dataset.a, pane);
   });
   head.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) { focusPane(pane); toggleZoom(); } });
+  head.addEventListener('mousedown', (e) => { if (e.button === 0 && !e.target.closest('button')) startPaneDrag(e, pane); });
 
   term.attachCustomKeyEventHandler((e) => onTermKey(e, pane));
   term.onData((d) => {
@@ -117,13 +158,26 @@ function createPane(tab, opts = {}) {
   term.onResize(({ cols, rows }) => { pane.lastResize = Date.now(); api.resize(id, cols, rows); });
   term.onTitleChange((t) => { pane.title = t; updateHeader(pane); renderTabBar(); });
   // Claude Code (and other tools) signal "I need you" via bell or OSC 9 / 777 notifications
-  term.onBell(() => needsYou(pane, 'bell'));
-  // OSC 9 = iTerm2-style message; "9;4;…" etc. are ConEmu progress/subcommands, not a call for attention
-  term.parser.registerOscHandler(9, (d) => { if (!/^\d+;/.test(d)) needsYou(pane, 'bell', d); return true; });
+  term.onBell(() => { if (!pane.hooked) needsYou(pane, 'bell'); });
+  // OSC 9;9 = the shell reports its folder; other "9;4;…" etc. are ConEmu progress/subcommands.
+  // Plain OSC 9 = iTerm2-style message, a call for attention.
+  term.parser.registerOscHandler(9, (d) => {
+    const cwd = d.match(/^9;"?(.+?)"?$/);
+    if (cwd) {
+      pane.cwd = cwd[1];
+      // only the shell itself reports this: it is back at its prompt, so Claude is gone, even after a crash
+      if (pane.kind === 'claude') claudeEnded(pane);
+      updateHeader(pane);
+      renderSidebar();
+      return true;
+    }
+    if (!/^\d+;/.test(d) && !pane.hooked) needsYou(pane, 'bell', d);
+    return true;
+  });
   // OSC 777 = "notify;<title>;<body>"
   term.parser.registerOscHandler(777, (d) => {
     const [kind, title, ...body] = d.split(';');
-    if (kind === 'notify') needsYou(pane, 'bell', body.join(';') || title);
+    if (kind === 'notify' && !pane.hooked) needsYou(pane, 'bell', body.join(';') || title);
     return true;
   });
   term.onSelectionChange(() => {
@@ -143,12 +197,17 @@ function createPane(tab, opts = {}) {
   // tab switches, window resizes, divider drags and zooming.
   pane.ro = new ResizeObserver(() => scheduleFit(pane));
   pane.ro.observe(host);
+  scheduleFit(pane); // an occluded window renders no frames, so the observer alone may never fire
   return pane;
 }
 
 const fitQueue = new Set();
 function scheduleFit(pane) {
-  if (!fitQueue.size) requestAnimationFrame(() => { const q = [...fitQueue]; fitQueue.clear(); q.forEach(fitPane); });
+  if (!fitQueue.size) {
+    const flush = () => { const q = [...fitQueue]; fitQueue.clear(); q.forEach(fitPane); };
+    requestAnimationFrame(flush);
+    setTimeout(flush, 250); // no frames while the window is occluded
+  }
   fitQueue.add(pane);
 }
 
@@ -194,9 +253,13 @@ async function spawnPty(pane) {
 // =====================================================================
 const IDLE_AFTER_MS = 2500;   // no output for this long => no longer working
 const MIN_WORK_MS = 3000;     // only report "fertig" after real work, not after a prompt redraw
+// Stop doesn't fire when you interrupt Claude, so after Esc / Ctrl+C silence means the turn is over
+const INTERRUPT_SILENCE_MS = 3000;
 
 function noteOutput(p) {
   const now = Date.now();
+  p.lastOutput = now;
+  if (p.hooked) return;
   // ignore output that is just the echo of typing, a resize redraw or shell startup
   if (now - p.lastIn < 400 || now - p.lastResize < 800 || !p.spawnedAt || now - p.spawnedAt < 1500) return;
   if (p.status !== 'working') { p.workStart = now; setStatus(p, 'working'); }
@@ -207,8 +270,10 @@ const isWatched = (p) => document.hasFocus() && p.tab === activeTab && p.tab.act
 
 function needsYou(p, reason, message) {
   if (p.closed) return;
-  if (isWatched(p)) { setStatus(p, 'idle'); return; }
-  setStatus(p, 'attention');
+  // A waiting Claude stays marked even in the pane you look at: it can't go on without an answer.
+  if (p.hooked && reason === 'bell') setStatus(p, 'waiting');
+  else if (isWatched(p)) { setStatus(p, 'idle'); return; }
+  else setStatus(p, 'attention');
   if (document.hasFocus()) return;
   api.flash(true);
   const now = Date.now();
@@ -224,7 +289,44 @@ function needsYou(p, reason, message) {
 }
 api.onNotifyClick((id) => {
   const p = panes.get(id);
-  if (p && !p.closed) { activateTab(p.tab); focusPane(p); }
+  if (p && !p.closed) goToPane(p);
+});
+
+function claudeEnded(p) {
+  Object.assign(p, { hooked: false, kind: 'shell', sessionId: null });
+  setStatus(p, 'idle');
+  renderTabBar();
+}
+
+api.onClaudeHook(({ id, event, sessionId, cwd, message, type, reason, tool }) => {
+  const p = panes.get(id);
+  if (!p || p.closed) return;
+  if (event === 'SessionEnd') {
+    if (reason !== 'clear' && reason !== 'resume') claudeEnded(p); // otherwise a new SessionStart follows
+    return;
+  }
+  // also covers a `claude` typed into a plain shell pane, or hooks switched on mid-session
+  Object.assign(p, { hooked: true, kind: 'claude', sessionId: sessionId || p.sessionId });
+  if (cwd) p.cwd = cwd;
+  const now = Date.now();
+  switch (event) {
+    case 'UserPromptSubmit': p.workStart = now; p.lastOutput = now; p.interrupted = false; setStatus(p, 'working'); break;
+    case 'PostToolUse':
+      p.lastOutput = now;
+      if (p.status !== 'working') { p.workStart = p.workStart || now; setStatus(p, 'working'); }
+      break;
+    case 'PermissionRequest': needsYou(p, 'bell', tool ? `Freigabe nötig: ${tool}` : message); break;
+    case 'Notification':
+      // idle_prompt only says Claude has been waiting for your next prompt for a while
+      if (type !== 'idle_prompt' && !/waiting for your input/i.test(message || '')) needsYou(p, 'bell', message);
+      break;
+    case 'Stop':
+    case 'StopFailure':
+      needsYou(p, 'done', event === 'StopFailure' ? 'Abgebrochen mit einem Fehler' : message);
+      break;
+  }
+  updateHeader(p);
+  renderTabBar();
 });
 
 function setStatus(p, status) {
@@ -239,10 +341,13 @@ setInterval(() => {
   const now = Date.now();
   for (const p of panes.values()) {
     if (p.status !== 'working') continue;
-    if (now - p.lastActive > IDLE_AFTER_MS) {
+    if (p.hooked) {
+      if (p.interrupted && now - p.lastOutput > INTERRUPT_SILENCE_MS) setStatus(p, 'idle'); else updateHeader(p);
+    } else if (now - p.lastActive > IDLE_AFTER_MS) {
       if (p.lastActive - p.workStart >= MIN_WORK_MS) needsYou(p, 'done'); else setStatus(p, 'idle');
     } else updateHeader(p);
   }
+  if ([...panes.values()].some((p) => p.status === 'working')) renderSidebar();
 }, 500);
 
 window.addEventListener('focus', () => {
@@ -272,9 +377,10 @@ function updateHeader(p) {
   const pf = h.querySelector('.pf');
   pf.textContent = folderName(p.cwd);
   pf.title = p.cwd || '';
-  const time = { working: () => fmtDur(Date.now() - p.workStart), attention: () => 'fertig', exited: () => 'beendet' }[p.status];
-  h.querySelector('.ptime').textContent = time ? time() : '';
+  h.querySelector('.ptime').textContent = statusText(p);
 }
+const STATUS_TEXT = { attention: 'fertig', waiting: 'wartet auf dich', exited: 'beendet' };
+const statusText = (p) => (p.status === 'working' ? fmtDur(Date.now() - p.workStart) : STATUS_TEXT[p.status] || '');
 
 function destroyPane(pane) {
   pane.closed = true;
@@ -314,12 +420,12 @@ function splitPane(pane, dir) {
   focusPane(fresh);
 }
 
-function closePane(pane) {
-  if (!pane || pane.closed) return;
+// Takes the pane out of its tab's layout; closes the tab if it was the last one in there.
+// Returns the tab if it still exists.
+function detachPane(pane) {
   const tab = pane.tab;
   const found = findNode(tab.root, pane.id);
-  destroyPane(pane);
-  if (!found || !found.parent) { removeTab(tab); return; }
+  if (!found || !found.parent) { removeTab(tab); return null; }
   const { node, parent } = found;
   const sibling = parent.a === node ? parent.b : parent.a;
   for (const k of Object.keys(parent)) delete parent[k];
@@ -327,7 +433,119 @@ function closePane(pane) {
   if (tab.zoomed === pane.id) tab.zoomed = null;
   if (tab.activePane === pane.id) tab.activePane = leaves(parent)[0].id;
   renderTab(tab);
-  focusPane(panes.get(tab.activePane), tab === activeTab);
+  return tab;
+}
+
+function closePane(pane) {
+  if (!pane || pane.closed) return;
+  destroyPane(pane);
+  const tab = detachPane(pane);
+  if (tab) focusPane(panes.get(tab.activePane), tab === activeTab);
+}
+
+const isLiveClaude = (p) => p.kind === 'claude' && !p.exited;
+function closeWarning(list) {
+  const live = list.filter(isLiveClaude);
+  if (!settings.confirmClose || !live.length) return null;
+  const busy = live.filter((p) => p.status === 'working' || p.status === 'waiting').length;
+  const what = live.length === 1 ? `Die Claude-Session in „${folderName(live[0].cwd)}“` : `${live.length} Claude-Sessions`;
+  return `${what} ${live.length === 1 ? 'wird' : 'werden'} beendet.${busy ? (live.length === 1 ? ' Sie ist gerade aktiv.' : ` ${busy} davon ${busy === 1 ? 'ist' : 'sind'} gerade aktiv.`) : ''}`;
+}
+async function requestClosePane(pane) {
+  if (!pane) return;
+  const text = closeWarning([pane]);
+  if (!text || await confirmDialog('Pane schließen?', text, 'Pane schließen')) closePane(pane);
+}
+async function requestCloseTab(tab) {
+  const text = closeWarning(leaves(tab.root));
+  if (!text || await confirmDialog('Tab schließen?', text, 'Tab schließen')) closeTab(tab);
+}
+
+// Puts a detached pane next to `target` (side: left/right/top/bottom)
+function attachPane(pane, tab, target, side) {
+  pane.tab = tab;
+  const dir = side === 'left' || side === 'right' ? 'row' : 'col';
+  const first = side === 'left' || side === 'top';
+  const node = target ? findNode(tab.root, target.id).node : null;
+  const me = leaf(pane.id);
+  if (node) {
+    const other = leaf(target.id);
+    delete node.paneId;
+    Object.assign(node, { type: 'split', dir, ratio: 0.5, a: first ? me : other, b: first ? other : me });
+  } else {
+    tab.root = { type: 'split', dir: 'row', ratio: 0.5, a: tab.root, b: me };
+  }
+  tab.zoomed = null;
+  renderTab(tab);
+  goToPane(pane);
+}
+
+function movePane(pane, drop) {
+  if (searchPane === pane) closeSearch(false);
+  detachPane(pane);
+  if (drop.newTab) {
+    const tab = makeTab();
+    tab.root = leaf(pane.id);
+    tab.activePane = pane.id;
+    pane.tab = tab;
+    renderTab(tab);
+    goToPane(pane);
+  } else {
+    attachPane(pane, drop.tab, drop.target, drop.side);
+  }
+}
+
+// Where a pane dragged to (x, y) would land, plus the rectangle to highlight
+function dropTarget(x, y, pane) {
+  const under = document.elementFromPoint(x, y);
+  if (!under) return null;
+  const tabEl = under.closest('.tab');
+  if (tabEl) {
+    const tab = tabs[[...$('#tabs').children].indexOf(tabEl)];
+    return tab && tab !== pane.tab ? { tab, rect: tabEl.getBoundingClientRect() } : null;
+  }
+  if (under.closest('.titlebar')) {
+    const alone = leaves(pane.tab.root).length < 2;
+    return alone ? null : { newTab: true, rect: $('.titlebar').getBoundingClientRect() };
+  }
+  const paneEl = under.closest('.pane');
+  if (!paneEl || paneEl === pane.el) return null;
+  const target = [...panes.values()].find((p) => p.el === paneEl);
+  const r = paneEl.getBoundingClientRect();
+  const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+  const side = Math.min(fx, 1 - fx) < Math.min(fy, 1 - fy) ? (fx < 0.5 ? 'left' : 'right') : (fy < 0.5 ? 'top' : 'bottom');
+  const half = {
+    left: { left: r.left, top: r.top, width: r.width / 2, height: r.height },
+    right: { left: r.left + r.width / 2, top: r.top, width: r.width / 2, height: r.height },
+    top: { left: r.left, top: r.top, width: r.width, height: r.height / 2 },
+    bottom: { left: r.left, top: r.top + r.height / 2, width: r.width, height: r.height / 2 },
+  }[side];
+  return { tab: target.tab, target, side, rect: half };
+}
+
+function startPaneDrag(e, pane) {
+  const hint = $('#drop-hint');
+  const x0 = e.clientX, y0 = e.clientY;
+  let dragging = false, drop = null;
+  const move = (ev) => {
+    if (!dragging) {
+      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+      dragging = true;
+      document.body.classList.add('dragging-pane');
+    }
+    drop = dropTarget(ev.clientX, ev.clientY, pane);
+    hint.hidden = !drop;
+    if (drop) for (const k of ['left', 'top', 'width', 'height']) hint.style[k] = `${drop.rect[k]}px`;
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    document.body.classList.remove('dragging-pane');
+    hint.hidden = true;
+    if (drop) movePane(pane, drop); else if (dragging) pane.term.focus();
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
 }
 
 function toggleZoom() {
@@ -375,6 +593,9 @@ function copySelection(pane) {
 async function pasteInto(pane) {
   const text = await api.clipRead();
   if (text && !pane.exited) pane.term.paste(text); // handles bracketed paste + line endings
+  // No text, but a screenshot: Claude fetches the image from the clipboard itself once it gets its
+  // paste key (Alt+V on Windows). Everything else gets the plain Ctrl+V back.
+  else if (!pane.exited && await api.clipHasImage()) api.input(pane.id, pane.kind === 'claude' ? '\x1bv' : '\x16');
   pane.term.focus();
 }
 
@@ -399,7 +620,7 @@ function runAction(action, pane = activePane()) {
     case 'clear': pane.term.clear(); break;
     case 'splitRight': splitPane(pane, 'row'); break;
     case 'splitDown': splitPane(pane, 'col'); break;
-    case 'close': closePane(pane); break;
+    case 'close': requestClosePane(pane); break;
   }
 }
 
@@ -417,6 +638,12 @@ function onTermKey(e, pane) {
   if ((ctrl && e.shiftKey && k === 'c') || (ctrl && k === 'insert')) { e.preventDefault(); copySelection(pane); return false; }
   // preventDefault stops the browser's own paste event, otherwise xterm pastes a second time
   if ((ctrl && k === 'v') || (e.shiftKey && k === 'insert')) { e.preventDefault(); pasteInto(pane); return false; }
+  // Terminals can't tell Shift+Enter from Enter, so Claude gets its other newline key (Alt+Enter)
+  if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && pane.kind === 'claude') { e.preventDefault(); api.input(pane.id, '\x1b\r'); return false; }
+  // answering Claude's question: it is working again, whatever the next hook says
+  const interrupt = pane.hooked && (e.key === 'Escape' || (ctrl && k === 'c'));
+  if (interrupt) pane.interrupted = true;
+  if (pane.status === 'waiting' && (interrupt || e.key === 'Enter' || /^[0-9]$/.test(e.key))) { pane.lastOutput = Date.now(); setStatus(pane, 'working'); }
 
   if (handleShortcut(e)) { e.preventDefault(); e.stopPropagation(); return false; }
   return true;
@@ -429,7 +656,7 @@ function handleShortcut(e) {
   if (ctrl && shift && !alt) {
     switch (k) {
       case 't': newTab(); return true;
-      case 'w': closePane(activePane()); return true;
+      case 'w': requestClosePane(activePane()); return true;
       case 'd': splitPane(activePane(), 'row'); return true;
       case 'e': splitPane(activePane(), 'col'); return true;
       case 'f': openSearch(); return true;
@@ -439,6 +666,9 @@ function handleShortcut(e) {
       case 'tab': cycleTab(-1); return true;
       case 'n': addClaudeSession(); return true;
       case 'g': if (activeTab) regrid(activeTab); return true;
+      case 'p': openPalette(); return true;
+      case 'b': toggleSidebar(); return true;
+      case 'u': jumpToAttention(); return true;
     }
   }
   if (ctrl && !shift && !alt) {
@@ -459,6 +689,7 @@ function handleShortcut(e) {
 // Shortcuts when focus is outside a terminal (tab bar, empty area, ...)
 document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('.xterm')) return; // handled by onTermKey
+  if ($('#confirm').open) return; // the dialog handles its own keys
   if (e.key === 'Escape') {
     if (!$('#settings').hidden) { closeSettings(); return; }
     if (!$('#shell-menu').hidden) { hideMenu(); return; }
@@ -479,11 +710,16 @@ function setFontSize(size) {
 // =====================================================================
 function shellLabel(id) { return (SHELLS.find((s) => s.id === id) || SHELLS[0] || { name: 'Shell' }).name; }
 
-function newTab(opts = {}, layout = null, title = null, activate = true) {
-  const tab = { id: ++tabSeq, root: null, activePane: null, zoomed: null, customTitle: title || null, view: el('div', 'tab-view') };
+function makeTab(title = null) {
+  const tab = { id: ++tabSeq, root: null, activePane: null, zoomed: null, customTitle: title, view: el('div', 'tab-view') };
   tab.view.hidden = true;
   $('#workspace').appendChild(tab.view);
   tabs.push(tab);
+  return tab;
+}
+
+function newTab(opts = {}, layout = null, title = null, activate = true) {
+  const tab = makeTab(title || null);
   const build = (l) => (l && l.dir
     ? { type: 'split', dir: l.dir, ratio: l.ratio || 0.5, a: build(l.a), b: build(l.b) }
     : leaf(createPane(tab, l ? restoreOpts(l) : opts).id));
@@ -498,6 +734,7 @@ function activateTab(tab) {
   activeTab = tab;
   for (const t of tabs) t.view.hidden = t !== tab;
   renderTabBar();
+  $('#tabs .tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   updateWindowTitle();
   closeSearch(false);
   const p = panes.get(tab.activePane);
@@ -520,7 +757,7 @@ function removeTab(tab) {
   if (i < 0) return;
   tabs.splice(i, 1);
   tab.view.remove();
-  if (!tabs.length) { window.close(); return; }
+  if (!tabs.length) { closeConfirmed = true; window.close(); return; }
   if (activeTab === tab) activateTab(tabs[Math.min(i, tabs.length - 1)]);
   else renderTabBar();
 }
@@ -584,18 +821,23 @@ function tabLabel(tab) {
 }
 function updateWindowTitle() { if (activeTab) api.setTitle(`${tabLabel(activeTab)} — MultiTerm`); }
 
-let renaming = null;
+let renaming = null, draggedTab = null;
 function renderTabBar() {
+  renderSidebar();
   if (renaming) return;
   const bar = $('#tabs');
+  const scrolled = bar.scrollLeft; // emptying the bar would reset it
   bar.replaceChildren();
   for (const tab of tabs) {
-    const t = el('div', 'tab' + (tab === activeTab ? ' active' : ''));
+    const t = el('div', 'tab' + (tab === activeTab ? ' active' : '') + (tab === draggedTab ? ' dragging' : ''));
+    t.setAttribute('role', 'tab');
+    t.setAttribute('aria-selected', tab === activeTab);
+    t.tabIndex = 0;
     const label = el('span', 'label');
     label.textContent = tabLabel(tab);
-    t.title = label.textContent + '\nDoppelklick: umbenennen · Mittelklick: schließen';
+    t.title = label.textContent + '\nZiehen: verschieben · Doppelklick: umbenennen · Mittelklick: schließen';
     const all = leaves(tab.root);
-    const state = all.some((p) => p.status === 'attention') ? 'attention' : all.some((p) => p.status === 'working') ? 'working' : '';
+    const state = ['waiting', 'attention', 'working'].find((st) => all.some((p) => p.status === st)) || '';
     if (state) t.appendChild(el('span', `tdot ${state}`));
     t.appendChild(label);
     const n = all.length;
@@ -603,15 +845,46 @@ function renderTabBar() {
     const x = el('button', 'close');
     x.innerHTML = '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
     x.title = 'Tab schließen';
+    x.setAttribute('aria-label', `Tab ${label.textContent} schließen`);
+    x.tabIndex = -1;
     x.addEventListener('mousedown', (e) => e.stopPropagation());
-    x.addEventListener('click', () => closeTab(tab));
+    x.addEventListener('click', () => requestCloseTab(tab));
     t.appendChild(x);
-    t.addEventListener('mousedown', (e) => { if (e.button === 0 && tab !== activeTab) activateTab(tab); });
-    t.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(tab); });
+    t.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('input')) return;
+      if (tab !== activeTab) activateTab(tab);
+      startTabDrag(e, tab);
+    });
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === t) { e.stopPropagation(); activateTab(tab); } });
+    t.addEventListener('auxclick', (e) => { if (e.button === 1) requestCloseTab(tab); });
     t.addEventListener('dblclick', () => startRename(tab, t, label));
     bar.appendChild(t);
   }
+  bar.scrollLeft = scrolled;
   if (activeTab) updateWindowTitle();
+}
+$('#tabs').addEventListener('wheel', (e) => { e.currentTarget.scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
+
+function startTabDrag(e, tab) {
+  const x0 = e.clientX;
+  const move = (ev) => {
+    if (!draggedTab) {
+      if (Math.abs(ev.clientX - x0) < 6) return;
+      draggedTab = tab;
+      renderTabBar();
+    }
+    const from = tabs.indexOf(tab);
+    const others = [...$('#tabs').children].filter((_, i) => i !== from);
+    const to = others.filter((t) => { const r = t.getBoundingClientRect(); return r.left + r.width / 2 < ev.clientX; }).length;
+    if (to !== from) { tabs.splice(from, 1); tabs.splice(to, 0, tab); renderTabBar(); }
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    if (draggedTab) { draggedTab = null; renderTabBar(); activePane()?.term.focus(); }
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
 }
 
 function startRename(tab, tabEl, label) {
@@ -776,7 +1049,7 @@ function runSearch(forward, incremental = false) {
   if (!searchPane) return;
   const q = searchInput.value;
   if (!q) { searchPane.search.clearDecorations(); $('#search-count').textContent = ''; return; }
-  const opts = { decorations: SEARCH_DECOR, incremental };
+  const opts = { decorations: theme().search, incremental };
   forward ? searchPane.search.findNext(q, opts) : searchPane.search.findPrevious(q, opts);
 }
 function closeSearch(refocus = true) {
@@ -803,18 +1076,39 @@ $('#search-close').addEventListener('click', () => closeSearch());
 // settings
 // =====================================================================
 function applySettings() {
+  document.documentElement.dataset.theme = THEMES[settings.theme] ? settings.theme : 'nacht';
+  const css = getComputedStyle(document.documentElement);
+  const token = (name) => css.getPropertyValue(name).trim();
+  api.setChrome({ color: token('--chrome'), symbolColor: token('--muted'), background: token('--bg') });
   for (const p of panes.values()) {
     const o = p.term.options;
     o.fontFamily = settings.fontFamily;
     o.fontSize = settings.fontSize;
     o.lineHeight = settings.lineHeight;
     o.cursorStyle = settings.cursorStyle;
+    o.theme = theme().term;
     scheduleFit(p);
   }
+  renderSidebar();
 }
 const saveSettings = () => api.saveSettings(settings);
 
+async function refreshHooksSetting() {
+  const b = $('#s-hooks');
+  const state = await api.claudeHooksGet();
+  b.dataset.on = state.on ? '1' : '';
+  b.textContent = state.on ? 'Deaktivieren' : 'Aktivieren';
+  b.disabled = !state.ok;
+  $('#s-hooks-state').textContent = !state.ok ? `settings.json nicht lesbar: ${state.error}`
+    : state.on ? 'Aktiv. Neue Sessions melden ihren Status direkt an MultiTerm.'
+    : 'Aus. Der Status wird aus der Ausgabe geschätzt.';
+}
+
 function openSettings() {
+  refreshHooksSetting();
+  $('#s-theme').replaceChildren(...Object.entries(THEMES).map(([id, t]) => { const o = el('option'); o.value = id; o.textContent = t.name; return o; }));
+  $('#s-theme').value = settings.theme;
+  $('#s-confirm').checked = settings.confirmClose;
   for (const [id, key] of [['#s-shell', 'defaultShell'], ['#s-cshell', 'claudeShell']]) {
     const sel = $(id);
     sel.replaceChildren(...SHELLS.map((s) => { const o = el('option'); o.value = s.id; o.textContent = s.name; return o; }));
@@ -828,6 +1122,7 @@ function openSettings() {
   $('#s-cos').checked = settings.copyOnSelect;
   $('#s-restore').checked = settings.restoreSession;
   $('#settings').hidden = false;
+  $('#s-theme').focus();
 }
 function closeSettings() { $('#settings').hidden = true; activePane()?.term.focus(); }
 
@@ -842,6 +1137,13 @@ bindSetting('#s-cursor', 'cursorStyle');
 bindSetting('#s-rclick', 'rightClick');
 bindSetting('#s-cos', 'copyOnSelect', (e) => e.checked);
 bindSetting('#s-restore', 'restoreSession', (e) => e.checked);
+bindSetting('#s-theme', 'theme');
+bindSetting('#s-confirm', 'confirmClose', (e) => e.checked);
+$('#s-hooks').addEventListener('click', async (e) => {
+  const r = await api.claudeHooksSet(!e.target.dataset.on);
+  if (!r.ok) toast(`Nicht gespeichert: ${r.error}`);
+  refreshHooksSetting();
+});
 $('#open-settings').addEventListener('click', openSettings);
 $('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'settings' || e.target.closest('[data-close]')) closeSettings(); });
 
@@ -856,6 +1158,168 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 1100);
 }
+
+// =====================================================================
+// session overview
+// =====================================================================
+const orderedPanes = () => tabs.flatMap((t) => leaves(t.root));
+const claudePanes = () => orderedPanes().filter((p) => p.kind === 'claude');
+
+function goToPane(p) {
+  const tab = p.tab;
+  tab.activePane = p.id; // before activateTab: it focuses the tab's active pane
+  if (tab.zoomed && tab.zoomed !== p.id) { tab.zoomed = null; renderTab(tab); }
+  activateTab(tab);
+  focusPane(p);
+}
+
+const SIDEBAR_TEXT = { idle: 'bereit', attention: 'fertig', waiting: 'wartet auf dich', exited: 'beendet' };
+
+function renderSidebar() {
+  const box = $('#sessions');
+  const sessions = claudePanes();
+  const waiting = sessions.filter((p) => p.status === 'waiting' || p.status === 'attention').length;
+  const badge = $('#sessions-count');
+  badge.textContent = waiting || '';
+  badge.hidden = !waiting;
+  box.hidden = !settings.sidebar || !sessions.length;
+  if (box.hidden) return;
+  const focused = document.activeElement?.dataset?.pane; // the list is rebuilt, keyboard focus has to survive
+  const list = $('#session-list');
+  list.replaceChildren(...sessions.map((p) => {
+    const row = el('button', 'srow' + (p === activePane() ? ' current' : ''));
+    row.dataset.status = p.status;
+    row.dataset.pane = p.id;
+    if (p === activePane()) row.setAttribute('aria-current', 'true');
+    const top = el('span', 'stop');
+    const name = el('span', 'sname');
+    name.textContent = folderName(p.cwd) || paneLabel(p);
+    const dot = el('span', 'dot');
+    top.append(dot, name);
+    const task = el('span', 'stask');
+    task.textContent = paneLabel(p) === 'Claude' ? tabLabel(p.tab) : paneLabel(p);
+    const state = el('span', 'sstate');
+    state.textContent = p.status === 'working' ? `arbeitet · ${fmtDur(Date.now() - p.workStart)}` : SIDEBAR_TEXT[p.status];
+    row.append(top, task, state);
+    row.title = p.cwd || '';
+    row.addEventListener('click', () => goToPane(p));
+    return row;
+  }));
+  if (focused) list.querySelector(`[data-pane="${focused}"]`)?.focus();
+}
+
+function toggleSidebar() {
+  if (!claudePanes().length) { toast('Noch keine Claude-Session offen'); return; }
+  settings.sidebar = !settings.sidebar;
+  saveSettings();
+  renderSidebar();
+}
+$('#sessions-btn').addEventListener('click', toggleSidebar);
+
+function jumpToAttention() {
+  const all = orderedPanes();
+  const found = all.filter((p) => p.status === 'waiting');
+  const list = found.length ? found : all.filter((p) => p.status === 'attention');
+  if (!list.length) { toast('Keine Session wartet auf dich'); return; }
+  const here = list.indexOf(activePane());
+  goToPane(list[(here + 1) % list.length]);
+}
+
+// =====================================================================
+// confirm dialog + command palette
+// =====================================================================
+function confirmDialog(title, text, okLabel) {
+  const dlg = $('#confirm');
+  if (dlg.open) return Promise.resolve(false);
+  $('#confirm-title').textContent = title;
+  $('#confirm-text').textContent = text;
+  $('#confirm-ok').textContent = okLabel;
+  dlg.returnValue = '';
+  dlg.showModal();
+  $('#confirm-cancel').focus(); // a stray Enter must not end a session
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => { resolve(dlg.returnValue === 'ok'); activePane()?.term.focus(); }, { once: true });
+  });
+}
+
+function paletteCommands() {
+  const run = (label, hint, action) => ({ label, hint, action });
+  const pane = activePane();
+  return [
+    ...claudePanes().map((p) => run(`Gehe zu: ${folderName(p.cwd) || paneLabel(p)}`, p.status === 'working' ? 'arbeitet' : SIDEBAR_TEXT[p.status], () => goToPane(p))),
+    run('Neue Claude-Session in Ordner…', 'Ctrl+Shift+N', () => addClaudeSession()),
+    ...(settings.recentFolders || []).slice(0, 8).flatMap((d) => [
+      run(`Claude starten: ${folderName(d)}`, d, () => addClaudeSession(d)),
+      run(`Claude fortsetzen: ${folderName(d)}`, d, () => addClaudeSession(d, true)),
+    ]),
+    run('Nächste wartende Session', 'Ctrl+Shift+U', jumpToAttention),
+    run('Sitzungs-Übersicht ein/aus', 'Ctrl+Shift+B', toggleSidebar),
+    run('Neuer Tab', 'Ctrl+Shift+T', () => newTab()),
+    ...SHELLS.map((s) => run(`Neuer Tab: ${s.name}`, '', () => newTab({ shellId: s.id }))),
+    run('Rechts teilen', 'Ctrl+Shift+D', () => splitPane(pane, 'row')),
+    run('Unten teilen', 'Ctrl+Shift+E', () => splitPane(pane, 'col')),
+    run('Panes als Raster anordnen', 'Ctrl+Shift+G', () => activeTab && regrid(activeTab)),
+    run('Pane maximieren', 'Ctrl+Shift+Enter', toggleZoom),
+    run('Pane schließen', 'Ctrl+Shift+W', () => requestClosePane(pane)),
+    run('Suchen', 'Ctrl+Shift+F', openSearch),
+    run('Terminal leeren', 'Ctrl+Shift+K', () => pane?.term.clear()),
+    ...Object.entries(THEMES).map(([id, t]) => run(`Design: ${t.name}`, id === settings.theme ? 'aktiv' : '', () => { settings.theme = id; applySettings(); saveSettings(); })),
+    run('Einstellungen', 'Ctrl+,', openSettings),
+  ];
+}
+
+let paletteItems = [], paletteIndex = 0;
+const paletteInput = $('#palette-input');
+
+function renderPalette() {
+  const words = paletteInput.value.toLowerCase().split(/\s+/).filter(Boolean);
+  paletteItems = paletteCommands().filter((c) => { const t = `${c.label} ${c.hint}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
+  const list = $('#palette-list');
+  list.replaceChildren(...paletteItems.map((c, i) => {
+    const row = el('div', 'pitem' + (i === paletteIndex ? ' selected' : ''));
+    row.id = `palette-item-${i}`;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', i === paletteIndex);
+    const l = el('span', 'plabel'); l.textContent = c.label;
+    const h = el('span', 'phint'); h.textContent = c.hint;
+    row.append(l, h);
+    row.addEventListener('mousedown', (e) => { e.preventDefault(); runPalette(i); });
+    return row;
+  }));
+  if (!paletteItems.length) { const empty = el('div', 'pempty'); empty.textContent = 'Kein Treffer'; list.appendChild(empty); }
+  paletteInput.setAttribute('aria-activedescendant', paletteItems.length ? `palette-item-${paletteIndex}` : '');
+  list.children[paletteIndex]?.scrollIntoView({ block: 'nearest' });
+}
+function openPalette() {
+  if (!$('#settings').hidden || $('#confirm').open) return;
+  paletteInput.value = '';
+  paletteIndex = 0;
+  $('#palette').hidden = false;
+  renderPalette();
+  paletteInput.focus();
+}
+function closePalette(refocus = true) {
+  $('#palette').hidden = true;
+  if (refocus) activePane()?.term.focus();
+}
+function runPalette(i) {
+  const c = paletteItems[i];
+  closePalette();
+  if (c) c.action();
+}
+paletteInput.addEventListener('input', () => { paletteIndex = 0; renderPalette(); });
+paletteInput.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+  if (e.key === 'Enter') { e.preventDefault(); runPalette(paletteIndex); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = paletteItems.length;
+    if (n) { paletteIndex = (paletteIndex + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; renderPalette(); }
+  }
+});
+$('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') { e.preventDefault(); closePalette(); } });
 
 api.onData(({ id, data }) => { const p = panes.get(id); if (p) { p.term.write(data); noteOutput(p); } });
 api.onExit(({ id, exitCode }) => {
@@ -872,12 +1336,16 @@ api.onExit(({ id, exitCode }) => {
 let restoreFolderCount = new Map();
 function countClaudeFolders(layouts) {
   const m = new Map();
-  const walk = (l) => { if (!l) return; if (l.dir) { walk(l.a); walk(l.b); } else if (l.kind === 'claude' && l.cwd) m.set(l.cwd, (m.get(l.cwd) || 0) + 1); };
+  const walk = (l) => { if (!l) return; if (l.dir) { walk(l.a); walk(l.b); } else if (l.kind === 'claude' && l.cwd && !l.sessionId) m.set(l.cwd, (m.get(l.cwd) || 0) + 1); };
   layouts.forEach(walk);
   return m;
 }
 function restoreOpts(l) {
   if (l.kind !== 'claude') return { shellId: l.shell, cwd: l.cwd };
+  // with hooks every pane knows its exact conversation
+  if (/^[0-9a-f-]{36}$/i.test(l.sessionId || '')) {
+    return { shellId: l.shell, cwd: l.cwd, kind: 'claude', command: `claude --resume ${l.sessionId}`, sessionId: l.sessionId };
+  }
   const flag = (restoreFolderCount.get(l.cwd) || 0) > 1 ? '--resume' : '--continue';
   return { shellId: l.shell, cwd: l.cwd, kind: 'claude', command: `claude ${flag}` };
 }
@@ -885,18 +1353,38 @@ function restoreOpts(l) {
 function serialize(node) {
   if (node.type === 'leaf') {
     const p = panes.get(node.paneId);
-    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind } : {};
+    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind, sessionId: p.sessionId || undefined } : {};
   }
   return { dir: node.dir, ratio: +node.ratio.toFixed(3), a: serialize(node.a), b: serialize(node.b) };
 }
-window.addEventListener('beforeunload', () => {
-  api.saveSession({ active: tabs.indexOf(activeTab), tabs: tabs.map((t) => ({ title: t.customTitle, layout: serialize(t.root) })) });
+// Saved while running too: after a crash or power loss there is no beforeunload.
+let savedSession = '';
+function persistSession() {
+  if (!tabs.length) return;
+  const state = { active: tabs.indexOf(activeTab), tabs: tabs.map((t) => ({ title: t.customTitle, layout: serialize(t.root) })) };
+  const json = JSON.stringify(state);
+  if (json !== savedSession) { savedSession = json; api.saveSession(state); }
+}
+
+let closeConfirmed = false;
+window.addEventListener('beforeunload', (e) => {
+  persistSession();
+  if (closeConfirmed || !settings.confirmClose) return;
+  // Idle sessions come back on the next start; one that is mid-turn would lose its work.
+  const busy = claudePanes().filter((p) => p.status === 'working' || p.status === 'waiting');
+  if (!busy.length) return;
+  e.preventDefault();
+  e.returnValue = false;
+  const text = busy.length === 1 ? 'Eine Claude-Session ist gerade aktiv.' : `${busy.length} Claude-Sessions sind gerade aktiv.`;
+  confirmDialog('MultiTerm beenden?', text, 'Beenden').then((ok) => { if (ok) { closeConfirmed = true; window.close(); } });
 });
 
 (async function init() {
   const boot = await api.init();
   SHELLS = boot.shells;
   settings = boot.settings;
+  applySettings();
+  document.querySelectorAll('button[title]').forEach((b) => b.setAttribute('aria-label', b.title));
   if (!SHELLS.some((s) => s.id === settings.defaultShell)) settings.defaultShell = SHELLS[0].id;
   if (!SHELLS.some((s) => s.id === settings.claudeShell)) settings.claudeShell = settings.defaultShell;
   try { await document.fonts.load(`${settings.fontSize}px ${settings.fontFamily}`); } catch {}
@@ -909,4 +1397,5 @@ window.addEventListener('beforeunload', () => {
   } else {
     newTab();
   }
+  setInterval(persistSession, 10000);
 })();

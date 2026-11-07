@@ -2,6 +2,8 @@ const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, dialog, Notificatio
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
+const crypto = require('crypto');
 
 // Without an AppUserModelID Windows labels toasts "electron.app.…"; this one matches build.appId,
 // which the installer also puts on the Start-menu shortcut (that's where Windows takes name + icon from).
@@ -11,6 +13,8 @@ if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 const ICON = path.join(__dirname, '..', 'build', 'icon.png');
 
 if (process.env.MULTITERM_USERDATA) app.setPath('userData', process.env.MULTITERM_USERDATA);
+// A second window may run, but only the first one owns session.json, otherwise they overwrite each other.
+const ownsSession = app.requestSingleInstanceLock();
 
 let pty;
 try {
@@ -25,7 +29,9 @@ function readJson(name, fallback) {
   try { return JSON.parse(fs.readFileSync(dataFile(name), 'utf8')); } catch { return fallback; }
 }
 function writeJson(name, value) {
-  try { fs.writeFileSync(dataFile(name), JSON.stringify(value, null, 2)); } catch (e) { console.error(e); }
+  // via a temp file, so a crash mid-write can't leave a truncated file behind
+  const file = dataFile(name), tmp = `${file}.tmp`;
+  try { fs.writeFileSync(tmp, JSON.stringify(value, null, 2)); fs.renameSync(tmp, file); } catch (e) { console.error(e); }
 }
 
 const DEFAULT_SETTINGS = {
@@ -41,6 +47,9 @@ const DEFAULT_SETTINGS = {
   claudeShell: 'powershell',
   recentFolders: [],
   scrollback: 20000,
+  theme: 'nacht',
+  sidebar: true,
+  confirmClose: true,
 };
 
 // ---------- shells ----------
@@ -71,6 +80,8 @@ const ptys = new Map(); // id -> { proc, buf }
 
 function createWindow() {
   const bounds = readJson('window.json', { width: 1280, height: 800 });
+  const testRun = !!process.env.MULTITERM_SCREENSHOT;
+  if (testRun) Object.assign(bounds, { x: 1920, y: 40 }); // second screen, never steals focus
   win = new BrowserWindow({
     ...bounds,
     minWidth: 520,
@@ -90,10 +101,11 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => (testRun ? win.showInactive() : win.show()));
 
   // Dev aid: MULTITERM_SCREENSHOT=<file.png> captures the window after startup and quits.
-  if (process.env.MULTITERM_SCREENSHOT) {
+  if (testRun) {
+    win.webContents.on('will-prevent-unload', (e) => e.preventDefault()); // a test must always be able to quit
     win.webContents.on('console-message', (e) => console.log('[renderer]', e.message, e.sourceId + ':' + e.lineNumber));
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       if (process.env.MULTITERM_EVAL) {
@@ -110,6 +122,7 @@ function createWindow() {
         await new Promise((r) => setTimeout(r, 120));
       }
       if (process.env.MULTITERM_EVAL2) console.log('EVAL2', JSON.stringify(await win.webContents.executeJavaScript(process.env.MULTITERM_EVAL2).catch((e) => 'ERR ' + e)));
+      if (process.env.MULTITERM_EVAL3) console.log('EVAL3', JSON.stringify(await win.webContents.executeJavaScript(process.env.MULTITERM_EVAL3).catch((e) => 'ERR ' + e)));
       setTimeout(async () => {
         const img = await win.webContents.capturePage();
         fs.writeFileSync(process.env.MULTITERM_SCREENSHOT, img.toPNG());
@@ -153,22 +166,34 @@ function scheduleFlush() {
   }, 4);
 }
 
+// Each shell reports its current folder with OSC 9;9 at every prompt (the sequence Windows Terminal
+// uses), so restored panes and splits open where you actually were. cmd and bash get it through env.
+const PS_REPORT_CWD = "$global:__mtPrompt=$function:prompt;function global:prompt{[Console]::Write([char]27+']9;9;'+$PWD.ProviderPath+[char]7);& $global:__mtPrompt}";
+
 // Shell arguments that run `command` first and then keep the shell open,
 // so a pane stays usable after e.g. `claude` exits.
 function shellArgs(sh, command, hasCwd) {
   const base = sh.id === 'wsl' && hasCwd ? [] : sh.args;
+  if (sh.id === 'powershell' || sh.id === 'pwsh') {
+    return [...base, '-NoExit', '-Command', command ? `${PS_REPORT_CWD};${command}` : PS_REPORT_CWD];
+  }
   if (!command) return base;
   switch (sh.id) {
     case 'cmd': return ['/K', command];
     case 'gitbash': return ['--login', '-i', '-c', `${command}; exec bash --login -i`];
     case 'wsl': return [...base, '-e', 'bash', '-lic', `${command}; exec bash -l`];
-    case 'default': return ['-lic', `${command}; exec ${sh.file} -l`];
-    default: return [...base, '-NoExit', '-Command', command]; // PowerShell
+    default: return ['-lic', `${command}; exec ${sh.file} -l`];
   }
 }
 
-function childEnv() {
-  const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm' };
+function childEnv(paneId) {
+  const env = {
+    ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm',
+    MULTITERM_PANE_ID: String(paneId),
+    PROMPT: `$e]9;9;$P$e\\${process.env.PROMPT || '$P$G'}`, // cmd
+    PROMPT_COMMAND: 'printf "\\033]9;9;%s\\a" "$(pwd -W)"', // Git Bash
+  };
+  if (hookPort) Object.assign(env, { MULTITERM_HOOK_PORT: String(hookPort), MULTITERM_HOOK_TOKEN: HOOK_TOKEN });
   // If MultiTerm itself was started from a Claude Code session, don't let the
   // panes think they are nested inside it.
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k];
@@ -187,7 +212,7 @@ ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd, command }) => {
       cols: Math.max(cols || 80, 2),
       rows: Math.max(rows || 24, 2),
       cwd: startDir,
-      env: childEnv(),
+      env: childEnv(id),
     });
     const entry = { proc, buf: '' };
     ptys.set(id, entry);
@@ -215,6 +240,7 @@ ipcMain.on('pty-kill', (e, { id }) => {
 
 // ---------- clipboard / misc ----------
 ipcMain.handle('clip-read', () => clipboard.readText());
+ipcMain.handle('clip-has-image', () => !clipboard.readImage().isEmpty());
 ipcMain.on('clip-write', (e, text) => clipboard.writeText(String(text ?? '')));
 ipcMain.on('open-external', (e, url) => { if (/^(https?|mailto):/i.test(url)) shell.openExternal(url); });
 
@@ -238,12 +264,17 @@ ipcMain.handle('context-menu', (e, { hasSelection }) => new Promise((resolve) =>
 ipcMain.handle('init', () => ({
   shells: SHELLS.map(({ id, name }) => ({ id, name })),
   settings: { ...DEFAULT_SETTINGS, ...readJson('settings.json', {}) },
-  session: readJson('session.json', null),
+  session: ownsSession ? readJson('session.json', null) : null,
   platform: process.platform,
 }));
 ipcMain.on('save-settings', (e, s) => writeJson('settings.json', s));
-ipcMain.on('save-session', (e, s) => { writeJson('session.json', s); e.returnValue = true; });
+ipcMain.on('save-session', (e, s) => { if (ownsSession) writeJson('session.json', s); e.returnValue = true; });
 ipcMain.on('set-title', (e, t) => { if (win) win.setTitle(t); });
+ipcMain.on('set-chrome', (e, { color, symbolColor, background }) => {
+  if (!win) return;
+  win.setTitleBarOverlay({ color, symbolColor, height: 38 });
+  win.setBackgroundColor(background);
+});
 ipcMain.handle('pick-folder', async (e, start) => {
   const r = await dialog.showOpenDialog(win, { title: 'Projektordner für Claude wählen', defaultPath: start || os.homedir(), properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
@@ -263,5 +294,77 @@ ipcMain.on('notify', (e, { id, title, body }) => {
   n.show();
 });
 
-app.whenReady().then(createWindow);
+// ---------- Claude Code hooks ----------
+// A small script in userData (stable path, also outside the asar) posts hook events to this
+// local server. It only listens on loopback and every pane gets the per-run token through env.
+const HOOK_TOKEN = crypto.randomBytes(16).toString('hex');
+let hookPort = 0;
+const hookServer = http.createServer((req, res) => {
+  const id = Number(req.headers['x-multiterm-pane']);
+  if (req.method !== 'POST' || req.url !== '/hook' || req.headers['x-multiterm-token'] !== HOOK_TOKEN || !id) {
+    res.writeHead(403).end();
+    return;
+  }
+  let body = '';
+  req.setEncoding('utf8');
+  req.on('data', (d) => { body += d; if (body.length > 256 * 1024) req.destroy(); });
+  req.on('end', () => {
+    res.writeHead(204).end();
+    let h;
+    try { h = JSON.parse(body); } catch { return; }
+    send('claude-hook', {
+      id, event: h.hook_event_name, sessionId: h.session_id, cwd: h.cwd, message: h.message,
+      type: h.notification_type, reason: h.reason, tool: h.tool_name,
+    });
+  });
+});
+
+const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'];
+const hookScript = () => path.join(app.getPath('userData'), 'claude-hook.cjs').replace(/\\/g, '/');
+const claudeSettingsFile = () => process.env.MULTITERM_CLAUDE_SETTINGS || path.join(os.homedir(), '.claude', 'settings.json');
+const isOurHook = (h) => /[\\/]claude-hook\.cjs/.test(h.command || ''); // SlimePet's is claude-code-hook.js
+const withoutOurHooks = (list) => (list || [])
+  .map((m) => ({ ...m, hooks: (m.hooks || []).filter((h) => !isOurHook(h)) }))
+  .filter((m) => m.hooks.length);
+
+function readClaudeSettings() {
+  const file = claudeSettingsFile();
+  return exists(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+}
+function installHookScript() {
+  try { fs.writeFileSync(hookScript(), fs.readFileSync(path.join(__dirname, 'claude-hook.cjs'))); } catch (e) { console.error(e); }
+}
+
+ipcMain.handle('claude-hooks-get', () => {
+  try {
+    const hooks = readClaudeSettings().hooks || {};
+    return { ok: true, on: HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook))) };
+  } catch (err) { return { ok: false, on: false, error: err.message }; }
+});
+ipcMain.handle('claude-hooks-set', (e, on) => {
+  const file = claudeSettingsFile();
+  try {
+    // A settings.json that doesn't parse throws here, before anything gets written.
+    const cfg = readClaudeSettings();
+    const hooks = cfg.hooks || {};
+    for (const ev of HOOK_EVENTS) {
+      const list = withoutOurHooks(hooks[ev]);
+      if (on) list.push({ hooks: [{ type: 'command', command: `node "${hookScript()}"`, timeout: 3 }] });
+      if (list.length) hooks[ev] = list; else delete hooks[ev];
+    }
+    cfg.hooks = hooks;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (exists(file)) fs.copyFileSync(file, `${file}.multiterm-backup`);
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+    fs.renameSync(tmp, file);
+    return { ok: true, on };
+  } catch (err) { return { ok: false, on: !on, error: err.message }; }
+});
+
+app.whenReady().then(() => {
+  installHookScript();
+  hookServer.once('error', (err) => { console.error(err); createWindow(); }); // works without hooks, just less exact
+  hookServer.listen(0, '127.0.0.1', () => { hookPort = hookServer.address().port; createWindow(); });
+});
 app.on('window-all-closed', () => app.quit());
