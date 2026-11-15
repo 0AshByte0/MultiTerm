@@ -338,7 +338,7 @@ function mtCall(from, body, res) {
   const rid = ++mtSeq;
   mtPending.set(rid, reply);
   res.on('close', () => { if (mtPending.delete(rid)) send('mt-cancel', rid); }); // the caller gave up (Ctrl+C)
-  send('mt-call', { rid, from, op: String(msg.op || ''), args: msg.args || {} });
+  send('mt-call', { rid, from, op: String(msg.op || ''), args: msg.args || {}, claude: msg.claude === true });
 }
 ipcMain.on('mt-reply', (e, { rid, ok, result, error }) => {
   const reply = mtPending.get(rid);

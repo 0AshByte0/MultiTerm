@@ -66,7 +66,9 @@ function parse(argv) {
 
 function call(op, args, waitSec = 0) {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({ op, args });
+    // Claude Code sets CLAUDECODE=1 for its tools: so MultiTerm knows the calling pane is a
+    // Claude session even when it was started by hand and the hooks are off
+    const body = JSON.stringify({ op, args, claude: process.env.CLAUDECODE === '1' });
     const req = require('http').request({
       host: '127.0.0.1', port, path: '/mt', method: 'POST',
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-multiterm-token': token, 'x-multiterm-pane': self },

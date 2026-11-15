@@ -1372,6 +1372,15 @@ function agentCommand(model, shellId, claudeArgs = []) {
   const sep = /^(powershell|pwsh)$/.test(shellId) ? "'--'" : '--';
   return `ollama launch claude --model ${model}${args.length ? ` ${sep} ${args.join(' ')}` : ''}`;
 }
+// Ollama models on Windows like to invent Linux paths (/tmp/...), which then land somewhere else
+function agentHint(cwd, shellId) {
+  const text = `Du laeufst auf Windows. Dein Arbeitsordner ist ${cwd}. Benutze fuer Dateien Windows-Pfade in diesem Ordner `
+    + '(relativ oder C:\\...), nie /tmp oder andere Linux-Pfade. Pruefe nach dem Anlegen einer Datei, dass sie dort liegt.';
+  // PowerShell: single quotes are literal ($ and ` stay as they are); CMD/Bash: double quotes
+  // (Windows paths can't contain ", and a trailing \ would escape the closing quote)
+  const quoted = /^(powershell|pwsh)$/.test(shellId) ? `'${text.replace(/'/g, "''")}'` : `"${text.replace(/["$`]/g, '')}"`;
+  return ['--append-system-prompt', quoted];
+}
 
 function findTarget(ref) {
   const s = String(ref ?? '').trim().replace(/^#/, '');
@@ -1393,11 +1402,16 @@ const paneInfo = (p, from) => ({
 function screenText(p, lines = 120) {
   const b = p.term.buffer.active;
   const out = [];
+  let prevFull = false;
   for (let i = 0; i < b.length; i++) {
     const l = b.getLine(i);
     if (!l) continue;
     const s = l.translateToString(true);
-    if (l.isWrapped && out.length) out[out.length - 1] += s; else out.push(s);
+    // TUIs pad rows with spaces up to the edge, so xterm marks the next row as wrapped although
+    // it's a line of its own; real wrapping only happens when text reaches the last column
+    if (l.isWrapped && prevFull && out.length) out[out.length - 1] += s; else out.push(s);
+    const last = l.getCell(p.term.cols - 1);
+    prevFull = !!last && last.getChars().trim() !== '';
   }
   // full-screen TUIs like Claude Code pad the gap above their input box with empty lines;
   // collapsed, "the last 20 lines" really are the last 20 lines of content
@@ -1443,6 +1457,13 @@ function waitFor(p, { rid, from, afterTurn = null, output = '', timeout = 110 })
       if (p.closed || p.exited) return { ...state(), done: true };
       if (output) return screenText(p, 400).includes(output) ? { ...state(), done: true, matched: output } : null;
       if (p.status === 'working') return null;
+      // a pane fresh from `mt run`: the shell may not even have started, and output during its
+      // startup doesn't count as work, so "idle" means nothing yet – wait until it has settled
+      if (p.mtFresh) {
+        const now = Date.now();
+        if (!p.spawnedAt || now - p.spawnedAt < 2000 || now - (p.lastOutput || 0) < IDLE_AFTER_MS) return null;
+        p.mtFresh = false;
+      }
       // right after a send the turn may not have started yet (hooks take a moment)
       const after = afterTurn ?? (p.sentAt && Date.now() - p.sentAt < 8000 ? p.sentTurn : null);
       if (after == null || p.turn > after) return { ...state(), done: true };
@@ -1494,6 +1515,8 @@ async function agentReady(p, maxMs = 90000) {
 }
 
 // ---------- notes to the parent pane ----------
+// Claude Code's permission/selection dialogs ("Do you want to proceed?", "❯ 1. Yes", "Esc to cancel")
+const DIALOG_RE = /Esc to (cancel|go back)|Do you want to |❯\s*\d+\.\s|Enter to (confirm|continue|select)/i;
 function notifyParent(p, reason, message) {
   if (!settings.agentNotes || !p.mtNotify || !p.parentId) return;
   const parent = panes.get(p.parentId);
@@ -1510,7 +1533,9 @@ function notifyParent(p, reason, message) {
   (async () => {
     // never into a permission dialog (the text would answer it) nor into your draft
     const end = Date.now() + 120000;
-    while (parent.status === 'waiting' || Date.now() - (parent.humanIn || 0) < 3000) {
+    // without hooks a dialog isn't reported, so look at the screen for one
+    const dialogOpen = () => !parent.hooked && DIALOG_RE.test(screenText(parent, 12));
+    while (parent.status === 'waiting' || Date.now() - (parent.humanIn || 0) < 3000 || dialogOpen()) {
       if (Date.now() > end || parent.closed || parent.exited) return;
       await sleep(1000);
     }
@@ -1519,7 +1544,14 @@ function notifyParent(p, reason, message) {
 }
 
 // ---------- the calls ----------
-api.onMtCall(async ({ rid, from, op, args }) => {
+api.onMtCall(async ({ rid, from, op, args, claude }) => {
+  // a hand-started Claude without hooks would otherwise count as a shell and get no notes
+  const caller = panes.get(from);
+  if (claude && caller && !caller.closed && caller.kind !== 'claude') {
+    caller.kind = 'claude';
+    updateHeader(caller);
+    renderTabBar();
+  }
   try { api.mtReply({ rid, ok: true, result: await mtOp(op, args, from, rid) }); }
   catch (e) { api.mtReply({ rid, ok: false, error: e.message }); }
 });
@@ -1536,6 +1568,7 @@ async function mtOp(op, a, from, rid) {
       const claude = /^(claude|ollama\s+launch\s+claude)\b/i.test(command);
       const shellId = claude ? settings.claudeShell : src && src.kind !== 'claude' ? src.shellId : settings.defaultShell;
       const p = mtPlace(src, { shellId, cwd: a.cwd || src?.cwd, command, kind: claude ? 'claude' : 'shell', name: a.name, parentId: src ? from : 0, notify: a.notify }, a);
+      p.mtFresh = true;
       return { id: p.id, name: p.name, command };
     }
     case 'agent': {
@@ -1543,8 +1576,9 @@ async function mtOp(op, a, from, rid) {
       const model = String(a.model || settings.ollamaModel || '').trim();
       if (!validModel(model)) throw new Error(`ungültiges Ollama-Modell „${model}“`);
       await refreshAgentCfg();
+      const cwd = a.cwd || src?.cwd;
       const p = mtPlace(src, {
-        shellId: settings.claudeShell, cwd: a.cwd || src?.cwd, command: agentCommand(model, settings.claudeShell),
+        shellId: settings.claudeShell, cwd, command: agentCommand(model, settings.claudeShell, cwd ? agentHint(cwd, settings.claudeShell) : []),
         kind: 'claude', agent: model, name: a.name, parentId: src ? from : 0, notify: a.notify,
       }, a);
       const r = { id: p.id, name: p.name, model };
