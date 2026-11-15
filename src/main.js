@@ -50,6 +50,8 @@ const DEFAULT_SETTINGS = {
   theme: 'nacht',
   sidebar: true,
   confirmClose: true,
+  ollamaModel: 'kimi-k2.7-code:cloud',
+  agentNotes: true, // type a short note into the parent pane when a child pane is done
 };
 
 // ---------- shells ----------
@@ -194,6 +196,9 @@ function childEnv(paneId) {
     PROMPT_COMMAND: 'printf "\\033]9;9;%s\\a" "$(pwd -W)"', // Git Bash
   };
   if (hookPort) Object.assign(env, { MULTITERM_HOOK_PORT: String(hookPort), MULTITERM_HOOK_TOKEN: HOOK_TOKEN });
+  // `mt` (see mt.cjs) comes first on PATH; Windows calls the variable "Path", so keep its spelling
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  env[pathKey] = `${mtBinDir()}${path.delimiter}${env[pathKey] || ''}`;
   // If MultiTerm itself was started from a Claude Code session, don't let the
   // panes think they are nested inside it.
   for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k];
@@ -301,7 +306,7 @@ const HOOK_TOKEN = crypto.randomBytes(16).toString('hex');
 let hookPort = 0;
 const hookServer = http.createServer((req, res) => {
   const id = Number(req.headers['x-multiterm-pane']);
-  if (req.method !== 'POST' || req.url !== '/hook' || req.headers['x-multiterm-token'] !== HOOK_TOKEN || !id) {
+  if (req.method !== 'POST' || !['/hook', '/mt'].includes(req.url) || req.headers['x-multiterm-token'] !== HOOK_TOKEN || !id) {
     res.writeHead(403).end();
     return;
   }
@@ -309,6 +314,7 @@ const hookServer = http.createServer((req, res) => {
   req.setEncoding('utf8');
   req.on('data', (d) => { body += d; if (body.length > 256 * 1024) req.destroy(); });
   req.on('end', () => {
+    if (req.url === '/mt') { mtCall(id, body, res); return; }
     res.writeHead(204).end();
     let h;
     try { h = JSON.parse(body); } catch { return; }
@@ -317,6 +323,55 @@ const hookServer = http.createServer((req, res) => {
       type: h.notification_type, reason: h.reason, tool: h.tool_name,
     });
   });
+});
+
+// ---------- mt: panes controlled from inside a pane ----------
+// The renderer owns the panes, so each call is relayed there and answered by request id.
+// `wait` calls stay open until the pane is done (long poll), hence no fixed timeout here.
+const mtPending = new Map();
+let mtSeq = 0;
+function mtCall(from, body, res) {
+  const reply = (code, obj) => { if (!res.writableEnded) res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(obj)); };
+  let msg;
+  try { msg = JSON.parse(body); } catch { reply(400, { ok: false, error: 'kein JSON' }); return; }
+  if (!win || win.isDestroyed()) { reply(503, { ok: false, error: 'kein MultiTerm-Fenster' }); return; }
+  const rid = ++mtSeq;
+  mtPending.set(rid, reply);
+  res.on('close', () => { if (mtPending.delete(rid)) send('mt-cancel', rid); }); // the caller gave up (Ctrl+C)
+  send('mt-call', { rid, from, op: String(msg.op || ''), args: msg.args || {} });
+}
+ipcMain.on('mt-reply', (e, { rid, ok, result, error }) => {
+  const reply = mtPending.get(rid);
+  if (!reply) return;
+  mtPending.delete(rid);
+  reply(200, ok ? { ok: true, result } : { ok: false, error });
+});
+
+const mtBinDir = () => path.join(app.getPath('userData'), 'bin');
+function installMt() {
+  try {
+    const dir = mtBinDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'mt.cjs'), fs.readFileSync(path.join(__dirname, 'mt.cjs')));
+    fs.writeFileSync(path.join(dir, 'mt.cmd'), '@node "%~dp0mt.cjs" %*\r\n'); // PowerShell + CMD
+    fs.writeFileSync(path.join(dir, 'mt'), '#!/bin/sh\nexec node "$(dirname "$0")/mt.cjs" "$@"\n'); // Git Bash
+  } catch (e) { console.error(e); }
+}
+
+// Agents started by MultiTerm get the hooks through `claude --settings`, so their status is exact
+// even when the global hooks are off. (With global hooks on they are left out, else every event counts twice.)
+const agentSettingsFile = () => path.join(app.getPath('userData'), 'agent-settings.json');
+function installAgentSettings() {
+  const hooks = Object.fromEntries(HOOK_EVENTS.map((ev) => [ev, [{ hooks: [{ type: 'command', command: `node "${hookScript()}"`, timeout: 3 }] }]]));
+  try { fs.writeFileSync(agentSettingsFile(), JSON.stringify({ hooks }, null, 2)); } catch (e) { console.error(e); }
+}
+ipcMain.handle('agent-settings', () => {
+  let globalOn = false;
+  try {
+    const hooks = readClaudeSettings().hooks || {};
+    globalOn = HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook)));
+  } catch {}
+  return { file: agentSettingsFile().replace(/\\/g, '/'), globalOn };
 });
 
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'];
@@ -364,6 +419,8 @@ ipcMain.handle('claude-hooks-set', (e, on) => {
 
 app.whenReady().then(() => {
   installHookScript();
+  installMt();
+  installAgentSettings();
   hookServer.once('error', (err) => { console.error(err); createWindow(); }); // works without hooks, just less exact
   hookServer.listen(0, '127.0.0.1', () => { hookPort = hookServer.address().port; createWindow(); });
 });

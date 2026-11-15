@@ -113,7 +113,7 @@ function createPane(tab, opts = {}) {
   const shellId = opts.shellId || settings.defaultShell;
   const root = el('div', 'pane');
   const head = el('div', 'ph');
-  head.innerHTML = `<span class="dot"></span><span class="pt"></span><span class="pf"></span><span class="ptime"></span>
+  head.innerHTML = `<span class="dot"></span><span class="pid"></span><span class="pt"></span><span class="pf"></span><span class="ptime"></span>
     <span class="pa">${['splitRight', 'splitDown', 'zoom', 'close'].map((a) => `<button data-a="${a}">${ICONS[a]}</button>`).join('')}</span>`;
   const btnTitles = { splitRight: 'Rechts teilen (Ctrl+Shift+D)', splitDown: 'Unten teilen (Ctrl+Shift+E)', zoom: 'Maximieren (Ctrl+Shift+Enter)', close: 'Schließen (Ctrl+Shift+W)' };
   head.querySelectorAll('button').forEach((b) => { b.title = btnTitles[b.dataset.a]; b.setAttribute('aria-label', btnTitles[b.dataset.a]); });
@@ -137,6 +137,9 @@ function createPane(tab, opts = {}) {
     hooked: false, // Claude reports its state through hooks, so the output heuristic stays out of it
     opened: false, spawned: false, exited: false, closed: false, touched: false,
     status: 'idle', lastIn: 0, lastOutput: 0, lastResize: 0, lastActive: 0, workStart: 0, spawnedAt: 0, lastNotify: 0,
+    // mt: started by another pane (parentId), optional name, Ollama model of an agent pane
+    name: opts.name || '', parentId: opts.parentId || 0, mtNotify: opts.notify !== false, agent: opts.agent || '',
+    turn: 0, // counts working phases, so `mt send --wait` knows its own turn is over
   };
   panes.set(id, pane);
   updateHeader(pane);
@@ -152,7 +155,7 @@ function createPane(tab, opts = {}) {
   term.attachCustomKeyEventHandler((e) => onTermKey(e, pane));
   term.onData((d) => {
     if (pane.exited) { if (d === '\r') closePane(pane); return; }
-    pane.lastIn = Date.now();
+    pane.lastIn = pane.humanIn = Date.now(); // humanIn: someone types here, so mt doesn't type into their draft
     api.input(id, d);
   });
   term.onResize(({ cols, rows }) => { pane.lastResize = Date.now(); api.resize(id, cols, rows); });
@@ -198,6 +201,8 @@ function createPane(tab, opts = {}) {
   pane.ro = new ResizeObserver(() => scheduleFit(pane));
   pane.ro.observe(host);
   scheduleFit(pane); // an occluded window renders no frames, so the observer alone may never fire
+  // panes started through mt must run even in a tab you don't look at; they get resized once visible
+  if (opts.eager) spawnPty(pane);
   return pane;
 }
 
@@ -270,6 +275,7 @@ const isWatched = (p) => document.hasFocus() && p.tab === activeTab && p.tab.act
 
 function needsYou(p, reason, message) {
   if (p.closed) return;
+  notifyParent(p, reason, message);
   // A waiting Claude stays marked even in the pane you look at: it can't go on without an answer.
   if (p.hooked && reason === 'bell') setStatus(p, 'waiting');
   else if (isWatched(p)) { setStatus(p, 'idle'); return; }
@@ -293,7 +299,7 @@ api.onNotifyClick((id) => {
 });
 
 function claudeEnded(p) {
-  Object.assign(p, { hooked: false, kind: 'shell', sessionId: null });
+  Object.assign(p, { hooked: false, kind: 'shell', sessionId: null, agent: '' });
   setStatus(p, 'idle');
   renderTabBar();
 }
@@ -331,10 +337,12 @@ api.onClaudeHook(({ id, event, sessionId, cwd, message, type, reason, tool }) =>
 
 function setStatus(p, status) {
   if (p.status === status) return;
+  if (status === 'working') p.turn++;
   p.status = status;
   p.el.dataset.status = status;
   updateHeader(p);
   renderTabBar();
+  checkWaiters();
 }
 
 setInterval(() => {
@@ -357,6 +365,7 @@ window.addEventListener('focus', () => {
 });
 
 function paneLabel(p) {
+  if (p.name) return p.name;
   const t = cleanTitle(p.title);
   if (t && !/^(powershell|pwsh|cmd|bash|wsl|claude)$/i.test(t)) return t;
   return p.kind === 'claude' ? 'Claude' : p.shellName;
@@ -373,6 +382,11 @@ const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s
 
 function updateHeader(p) {
   const h = p.head;
+  // the number is what `mt` uses; "↳ #3" = started by pane 3
+  const pid = h.querySelector('.pid');
+  const parent = p.parentId && panes.get(p.parentId);
+  pid.textContent = `#${p.id}${parent ? ` ↳ #${p.parentId}` : ''}`;
+  pid.title = `Pane ${p.id}${parent ? `, gestartet von Pane ${p.parentId} (${paneLabel(parent)})` : ''}${p.agent ? ` · Ollama: ${p.agent}` : ''}`;
   h.querySelector('.pt').textContent = paneLabel(p);
   const pf = h.querySelector('.pf');
   pf.textContent = folderName(p.cwd);
@@ -391,6 +405,7 @@ function destroyPane(pane) {
   pane.el.remove();
   panes.delete(pane.id);
   if (searchPane === pane) closeSearch(false);
+  checkWaiters();
 }
 
 function focusPane(pane, focusTerm = true) {
@@ -956,6 +971,7 @@ const shellItems = () => SHELLS.map((s) => ({
 const claudeItems = () => {
   const items = [
     { label: 'Neue Session in Ordner…', hint: 'Ctrl+Shift+N', onClick: () => addClaudeSession() },
+    { label: 'Ollama-Agent in Ordner…', hint: settings.ollamaModel || 'kein Modell', title: 'Claude Code mit Ollama-Modell (Modell in den Einstellungen)', onClick: () => addClaudeSession(null, false, true) },
     { label: 'Raster anordnen', hint: 'Ctrl+Shift+G', onClick: () => activeTab && regrid(activeTab) },
   ];
   const recent = (settings.recentFolders || []).slice(0, 8);
@@ -978,14 +994,18 @@ $('#claude-btn').addEventListener('click', (e) => toggleMenu(e.currentTarget, cl
 // =====================================================================
 // Claude sessions + grid
 // =====================================================================
-async function addClaudeSession(cwd, resume = false) {
+async function addClaudeSession(cwd, resume = false, ollama = false) {
+  const model = settings.ollamaModel;
+  if (ollama && !validModel(model)) { toast('Kein gültiges Ollama-Modell eingestellt (Einstellungen → Agenten)'); return; }
   if (!cwd) {
     cwd = await api.pickFolder((settings.recentFolders || [])[0]);
     if (!cwd) return;
   }
   settings.recentFolders = [cwd, ...(settings.recentFolders || []).filter((d) => d.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
   saveSettings();
-  const opts = { shellId: settings.claudeShell, cwd, command: resume ? 'claude --continue' : 'claude', kind: 'claude' };
+  if (ollama) await refreshAgentCfg();
+  const command = ollama ? agentCommand(model, settings.claudeShell) : resume ? 'claude --continue' : 'claude';
+  const opts = { shellId: settings.claudeShell, cwd, command, kind: 'claude', agent: ollama ? model : '' };
 
   const tab = activeTab;
   if (!tab) { newTab(opts); return; }
@@ -1121,6 +1141,8 @@ function openSettings() {
   $('#s-rclick').value = settings.rightClick;
   $('#s-cos').checked = settings.copyOnSelect;
   $('#s-restore').checked = settings.restoreSession;
+  $('#s-ollama').value = settings.ollamaModel || '';
+  $('#s-agentnotes').checked = settings.agentNotes !== false;
   $('#settings').hidden = false;
   $('#s-theme').focus();
 }
@@ -1139,10 +1161,18 @@ bindSetting('#s-cos', 'copyOnSelect', (e) => e.checked);
 bindSetting('#s-restore', 'restoreSession', (e) => e.checked);
 bindSetting('#s-theme', 'theme');
 bindSetting('#s-confirm', 'confirmClose', (e) => e.checked);
+bindSetting('#s-agentnotes', 'agentNotes', (e) => e.checked);
+$('#s-ollama').addEventListener('change', (ev) => {
+  const m = ev.target.value.trim();
+  if (m && !validModel(m)) { toast('Ungültiger Modellname (erlaubt: Buchstaben, Ziffern, . : / - _)'); ev.target.value = settings.ollamaModel || ''; return; }
+  settings.ollamaModel = m;
+  saveSettings();
+});
 $('#s-hooks').addEventListener('click', async (e) => {
   const r = await api.claudeHooksSet(!e.target.dataset.on);
   if (!r.ok) toast(`Nicht gespeichert: ${r.error}`);
   refreshHooksSetting();
+  refreshAgentCfg();
 });
 $('#open-settings').addEventListener('click', openSettings);
 $('#settings').addEventListener('mousedown', (e) => { if (e.target.id === 'settings' || e.target.closest('[data-close]')) closeSettings(); });
@@ -1248,6 +1278,7 @@ function paletteCommands() {
   return [
     ...claudePanes().map((p) => run(`Gehe zu: ${folderName(p.cwd) || paneLabel(p)}`, p.status === 'working' ? 'arbeitet' : SIDEBAR_TEXT[p.status], () => goToPane(p))),
     run('Neue Claude-Session in Ordner…', 'Ctrl+Shift+N', () => addClaudeSession()),
+    run('Ollama-Agent in Ordner…', settings.ollamaModel || '', () => addClaudeSession(null, false, true)),
     ...(settings.recentFolders || []).slice(0, 8).flatMap((d) => [
       run(`Claude starten: ${folderName(d)}`, d, () => addClaudeSession(d)),
       run(`Claude fortsetzen: ${folderName(d)}`, d, () => addClaudeSession(d, true)),
@@ -1321,6 +1352,249 @@ paletteInput.addEventListener('keydown', (e) => {
 });
 $('#palette').addEventListener('mousedown', (e) => { if (e.target.id === 'palette') { e.preventDefault(); closePalette(); } });
 
+// =====================================================================
+// mt: panes (and the agents in them) control other panes, see src/mt.cjs
+// =====================================================================
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const validModel = (m) => /^[\w.:/-]{1,100}$/.test(m || '');
+const MT_KEYS = {
+  enter: '\r', esc: '\x1b', escape: '\x1b', tab: '\t', 'shift+tab': '\x1b[Z', space: ' ', backspace: '\x7f',
+  up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D',
+  'ctrl+c': '\x03', 'ctrl+d': '\x04', 'ctrl+l': '\x0c', 'ctrl+u': '\x15',
+};
+
+// Agent panes get MultiTerm's hooks through `claude --settings` while the global hooks are off.
+let agentCfg = { file: '', globalOn: true };
+async function refreshAgentCfg() { try { agentCfg = await api.agentSettings(); } catch {} }
+function agentCommand(model, shellId, claudeArgs = []) {
+  const args = [...(agentCfg.globalOn || !agentCfg.file ? [] : ['--settings', `"${agentCfg.file}"`]), ...claudeArgs];
+  // Windows PowerShell swallows a bare `--` on the way to a program, quoted it gets through
+  const sep = /^(powershell|pwsh)$/.test(shellId) ? "'--'" : '--';
+  return `ollama launch claude --model ${model}${args.length ? ` ${sep} ${args.join(' ')}` : ''}`;
+}
+
+function findTarget(ref) {
+  const s = String(ref ?? '').trim().replace(/^#/, '');
+  const p = (/^\d+$/.test(s) && panes.get(Number(s))) || [...panes.values()].find((x) => x.name && x.name === s.toLowerCase());
+  if (!p || p.closed) throw new Error(`Pane „${ref}“ gibt es nicht (mt ls zeigt alle)`);
+  return p;
+}
+function checkName(name) {
+  if (!name) return;
+  if (!/^[a-z0-9_-]{1,32}$/.test(name)) throw new Error('Name: 1–32 Zeichen aus a-z 0-9 - _');
+  if ([...panes.values()].some((p) => p.name === name)) throw new Error(`Name „${name}“ ist schon vergeben`);
+}
+const paneInfo = (p, from) => ({
+  id: p.id, name: p.name, label: paneLabel(p), status: p.status, kind: p.kind, agent: p.agent,
+  cwd: p.cwd || '', parent: p.parentId, tab: tabLabel(p.tab), turn: p.turn, self: p.id === from,
+});
+
+// plain text of the screen + scrollback, wrapped lines joined again
+function screenText(p, lines = 120) {
+  const b = p.term.buffer.active;
+  const out = [];
+  for (let i = 0; i < b.length; i++) {
+    const l = b.getLine(i);
+    if (!l) continue;
+    const s = l.translateToString(true);
+    if (l.isWrapped && out.length) out[out.length - 1] += s; else out.push(s);
+  }
+  // full-screen TUIs like Claude Code pad the gap above their input box with empty lines;
+  // collapsed, "the last 20 lines" really are the last 20 lines of content
+  const text = out.map((s) => s.trimEnd()).filter((s, i, a) => s || (i > 0 && a[i - 1]));
+  while (text.length && !text[text.length - 1]) text.pop();
+  return (lines > 0 ? text.slice(-lines) : text).join('\n');
+}
+
+// don't type into a draft someone is writing in that pane right now
+async function quietInput(p, maxMs = 60000) {
+  const end = Date.now() + maxMs;
+  while (Date.now() - (p.humanIn || 0) < 3000) {
+    if (Date.now() > end) throw new Error(`in #${p.id} tippt gerade jemand`);
+    await sleep(500);
+  }
+}
+async function typeInto(p, text) {
+  let data = String(text).replace(/\r?\n/g, '\r');
+  if (p.term.modes.bracketedPasteMode) data = `\x1b[200~${data}\x1b[201~`;
+  Object.assign(p, { lastIn: Date.now(), sentAt: Date.now(), sentTurn: p.turn });
+  api.input(p.id, data);
+  // text and Enter in one chunk count as a paste in Claude, so Enter comes separately
+  await sleep(Math.min(800, 200 + data.length / 10));
+  p.lastIn = Date.now();
+  api.input(p.id, '\r');
+}
+
+// ---------- wait ----------
+const waiters = new Set(); // { rid, p, from, test(), resolve, timer }
+function checkWaiters() {
+  for (const w of [...waiters]) {
+    const r = w.test();
+    if (r) { waiters.delete(w); clearTimeout(w.timer); w.resolve(r); }
+  }
+}
+setInterval(() => { if (waiters.size) checkWaiters(); }, 500);
+
+function waitFor(p, { rid, from, afterTurn = null, output = '', timeout = 110 }) {
+  return new Promise((resolve) => {
+    const state = () => ({ id: p.id, status: p.closed ? 'closed' : p.status, turn: p.turn });
+    const w = { rid, p, from, resolve };
+    w.test = () => {
+      if (p.closed || p.exited) return { ...state(), done: true };
+      if (output) return screenText(p, 400).includes(output) ? { ...state(), done: true, matched: output } : null;
+      if (p.status === 'working') return null;
+      // right after a send the turn may not have started yet (hooks take a moment)
+      const after = afterTurn ?? (p.sentAt && Date.now() - p.sentAt < 8000 ? p.sentTurn : null);
+      if (after == null || p.turn > after) return { ...state(), done: true };
+      // a send that never started a turn (a quick shell command without output) must not hang
+      if (Date.now() - (p.sentAt || 0) > 8000) return { ...state(), done: true };
+      return null;
+    };
+    w.timer = setTimeout(() => { waiters.delete(w); resolve({ ...state(), done: false }); }, Math.max(1, timeout) * 1000);
+    waiters.add(w);
+    checkWaiters();
+  });
+}
+api.onMtCancel((rid) => {
+  for (const w of waiters) if (w.rid === rid) { waiters.delete(w); clearTimeout(w.timer); }
+});
+
+// ---------- new panes: next to the caller (or in an own tab), without taking the focus ----------
+function mtPlace(src, opts, { tab: ownTab, down }) {
+  const o = { ...opts, eager: true };
+  if (ownTab || !src) {
+    const t = newTab(o, null, o.name || null, false);
+    return panes.get(t.activePane);
+  }
+  const tab = src.tab;
+  const found = findNode(tab.root, src.id);
+  const hadFocus = src.el.contains(document.activeElement);
+  const fresh = createPane(tab, o);
+  const node = found.node;
+  delete node.paneId;
+  Object.assign(node, { type: 'split', dir: down ? 'col' : 'row', ratio: 0.5, a: leaf(src.id), b: leaf(fresh.id) });
+  tab.zoomed = null;
+  renderTab(tab);
+  if (hadFocus) requestAnimationFrame(() => src.term.focus()); // re-attaching the element drops the focus
+  return fresh;
+}
+
+// ready = Claude reported its SessionStart (with hooks) or its startup output went quiet
+async function agentReady(p, maxMs = 90000) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
+    if (p.closed || p.exited) throw new Error('der Agent wurde beendet');
+    if (p.hooked) { await sleep(1500); return; }
+    // without hook reports (node missing, hooks broken) the startup output going quiet has to do
+    const quietFor = Date.now() - p.lastOutput, up = p.spawnedAt ? Date.now() - p.spawnedAt : 0;
+    if (p.lastOutput && quietFor > 2500 && up > (agentCfg.file ? 20000 : 6000)) return;
+    await sleep(300);
+  }
+  throw new Error('Agent ist nicht bereit geworden – vielleicht fragt er etwas (z. B. Ordner vertrauen), mt read zeigt es');
+}
+
+// ---------- notes to the parent pane ----------
+function notifyParent(p, reason, message) {
+  if (!settings.agentNotes || !p.mtNotify || !p.parentId) return;
+  const parent = panes.get(p.parentId);
+  if (!parent || parent.closed || parent.exited || parent.kind !== 'claude') return;
+  // the parent is already waiting for exactly this pane
+  if ([...waiters].some((w) => w.p === p && w.from === parent.id)) return;
+  const who = `Pane #${p.id}${p.name ? ` „${p.name}“` : ''}`;
+  const what = reason === 'bell'
+    ? `braucht eine Antwort${message ? ` (${message.trim().replace(/\s+/g, ' ').slice(0, 120)})` : ''} – ansehen: mt read ${p.id}, antworten: mt keys ${p.id} …`
+    : `ist fertig – Ergebnis: mt read ${p.id}`;
+  const note = `[MultiTerm] ${who} ${what}`;
+  if (p.lastNote === note && Date.now() - p.lastNoteAt < 5000) return; // hooks can report the same thing twice
+  Object.assign(p, { lastNote: note, lastNoteAt: Date.now() });
+  (async () => {
+    // never into a permission dialog (the text would answer it) nor into your draft
+    const end = Date.now() + 120000;
+    while (parent.status === 'waiting' || Date.now() - (parent.humanIn || 0) < 3000) {
+      if (Date.now() > end || parent.closed || parent.exited) return;
+      await sleep(1000);
+    }
+    if (!parent.closed && parent.kind === 'claude') await typeInto(parent, note);
+  })();
+}
+
+// ---------- the calls ----------
+api.onMtCall(async ({ rid, from, op, args }) => {
+  try { api.mtReply({ rid, ok: true, result: await mtOp(op, args, from, rid) }); }
+  catch (e) { api.mtReply({ rid, ok: false, error: e.message }); }
+});
+
+async function mtOp(op, a, from, rid) {
+  const src = panes.get(from) && !panes.get(from).closed ? panes.get(from) : null;
+  const notSelf = (p) => { if (p.id === from) throw new Error('das ist die eigene Pane'); return p; };
+  switch (op) {
+    case 'ls': return orderedPanes().map((p) => paneInfo(p, from));
+    case 'run': {
+      const command = String(a.command || '').trim();
+      if (!command) throw new Error('kein Befehl');
+      checkName(a.name);
+      const claude = /^(claude|ollama\s+launch\s+claude)\b/i.test(command);
+      const shellId = claude ? settings.claudeShell : src && src.kind !== 'claude' ? src.shellId : settings.defaultShell;
+      const p = mtPlace(src, { shellId, cwd: a.cwd || src?.cwd, command, kind: claude ? 'claude' : 'shell', name: a.name, parentId: src ? from : 0, notify: a.notify }, a);
+      return { id: p.id, name: p.name, command };
+    }
+    case 'agent': {
+      checkName(a.name);
+      const model = String(a.model || settings.ollamaModel || '').trim();
+      if (!validModel(model)) throw new Error(`ungültiges Ollama-Modell „${model}“`);
+      await refreshAgentCfg();
+      const p = mtPlace(src, {
+        shellId: settings.claudeShell, cwd: a.cwd || src?.cwd, command: agentCommand(model, settings.claudeShell),
+        kind: 'claude', agent: model, name: a.name, parentId: src ? from : 0, notify: a.notify,
+      }, a);
+      const r = { id: p.id, name: p.name, model };
+      if (!a.task) return r;
+      try {
+        await agentReady(p);
+        await quietInput(p);
+        await typeInto(p, a.task);
+        return { ...r, sent: true };
+      } catch (e) { return { ...r, sent: false, error: e.message }; }
+    }
+    case 'send': {
+      const p = notSelf(findTarget(a.target));
+      if (p.exited) throw new Error(`#${p.id} ist beendet`);
+      if (p.status === 'waiting' && !a.force) throw new Error(`#${p.id} wartet auf eine Freigabe – erst mt read ${p.id}, dann z. B. mt keys ${p.id} enter (oder --force)`);
+      await quietInput(p);
+      const turn = p.turn;
+      await typeInto(p, String(a.text ?? ''));
+      if (!a.wait) return { id: p.id };
+      return { id: p.id, wait: await waitFor(p, { rid, from, afterTurn: turn, timeout: a.timeout }) };
+    }
+    case 'keys': {
+      const p = notSelf(findTarget(a.target));
+      const seq = (a.keys || []).map((k) => {
+        const key = String(k);
+        if (MT_KEYS[key.toLowerCase()]) return MT_KEYS[key.toLowerCase()];
+        if ([...key].length === 1) return key;
+        throw new Error(`unbekannte Taste „${key}“ (enter esc tab up down left right backspace space ctrl+c …)`);
+      });
+      for (const s of seq) { p.lastIn = Date.now(); api.input(p.id, s); await sleep(80); }
+      // answering a permission prompt puts Claude back to work, like a person pressing the key would
+      if (p.status === 'waiting') { p.lastOutput = Date.now(); setStatus(p, 'working'); }
+      return { id: p.id };
+    }
+    case 'wait': return waitFor(notSelf(findTarget(a.target)), { rid, from, output: String(a.output || ''), timeout: a.timeout });
+    case 'read': {
+      const p = findTarget(a.target);
+      return { id: p.id, status: p.status, text: screenText(p, Number(a.lines) || 0) };
+    }
+    case 'kill': {
+      const p = notSelf(findTarget(a.target));
+      // agents may only close what was started through mt, never your own sessions
+      if (!p.parentId) throw new Error(`#${p.id} wurde nicht mit mt gestartet und bleibt offen`);
+      closePane(p);
+      return { id: p.id };
+    }
+    default: throw new Error(`unbekannter Befehl „${op}“`);
+  }
+}
+
 api.onData(({ id, data }) => { const p = panes.get(id); if (p) { p.term.write(data); noteOutput(p); } });
 api.onExit(({ id, exitCode }) => {
   const p = panes.get(id);
@@ -1341,7 +1615,12 @@ function countClaudeFolders(layouts) {
   return m;
 }
 function restoreOpts(l) {
-  if (l.kind !== 'claude') return { shellId: l.shell, cwd: l.cwd };
+  if (l.kind !== 'claude') return { shellId: l.shell, cwd: l.cwd, name: l.name };
+  // an Ollama agent comes back as one, with the same model
+  if (l.agent && validModel(l.agent)) {
+    const resume = /^[0-9a-f-]{36}$/i.test(l.sessionId || '') ? ['--resume', l.sessionId] : ['--continue'];
+    return { shellId: l.shell, cwd: l.cwd, kind: 'claude', agent: l.agent, name: l.name, sessionId: l.sessionId, command: agentCommand(l.agent, l.shell, resume) };
+  }
   // with hooks every pane knows its exact conversation
   if (/^[0-9a-f-]{36}$/i.test(l.sessionId || '')) {
     return { shellId: l.shell, cwd: l.cwd, kind: 'claude', command: `claude --resume ${l.sessionId}`, sessionId: l.sessionId };
@@ -1353,7 +1632,7 @@ function restoreOpts(l) {
 function serialize(node) {
   if (node.type === 'leaf') {
     const p = panes.get(node.paneId);
-    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind, sessionId: p.sessionId || undefined } : {};
+    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind, sessionId: p.sessionId || undefined, agent: p.agent || undefined, name: p.name || undefined } : {};
   }
   return { dir: node.dir, ratio: +node.ratio.toFixed(3), a: serialize(node.a), b: serialize(node.b) };
 }
@@ -1389,6 +1668,7 @@ window.addEventListener('beforeunload', (e) => {
   if (!SHELLS.some((s) => s.id === settings.claudeShell)) settings.claudeShell = settings.defaultShell;
   try { await document.fonts.load(`${settings.fontSize}px ${settings.fontFamily}`); } catch {}
 
+  await refreshAgentCfg(); // restored agent panes need it for their command
   const ses = boot.session;
   if (settings.restoreSession && ses && Array.isArray(ses.tabs) && ses.tabs.length) {
     restoreFolderCount = countClaudeFolders(ses.tabs.map((t) => t.layout));

@@ -25,5 +25,9 @@ contextBridge.exposeInMainWorld('api', {
   focusWindow: () => ipcRenderer.send('focus-window'),
   notify: (id, title, body) => ipcRenderer.send('notify', { id, title, body }),
   onNotifyClick: (cb) => ipcRenderer.on('notify-click', (e, id) => cb(id)),
+  onMtCall: (cb) => ipcRenderer.on('mt-call', (e, d) => cb(d)),
+  onMtCancel: (cb) => ipcRenderer.on('mt-cancel', (e, rid) => cb(rid)),
+  mtReply: (r) => ipcRenderer.send('mt-reply', r),
+  agentSettings: () => ipcRenderer.invoke('agent-settings'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
 });

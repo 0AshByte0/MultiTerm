@@ -157,6 +157,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 /* pane header */
 .ph { cursor: grab; height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 10px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
 .pane.active .ph { background: var(--surface-2); }
+.ph .pid { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .ph .pt { color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pane.active .ph .pt { color: var(--text); }
 .ph .pf { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

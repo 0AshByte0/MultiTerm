@@ -19,6 +19,30 @@ Claude-Code-Sessions nebeneinander im Blick zu haben.
 - Ctrl+V fügt auch Screenshots ein, Shift+Enter macht einen Zeilenumbruch.
 - Offene Sessions fragen vor dem Schließen nach (abschaltbar).
 
+## Agenten untereinander (`mt`)
+
+Jede Pane hat den Befehl `mt` im PATH (liegt in `%APPDATA%\multiterm\bin`, wird bei jedem Start erneuert).
+Damit kann ein Agent (oder du) andere Panes starten, ihnen schreiben, auf sie warten und ihren Bildschirm lesen.
+Die Pane-Nummer steht in der Kopfzeile (`#2 ↳ #1` = Pane 2, gestartet von Pane 1).
+
+```text
+mt ls                                   alle Panes mit Status
+mt run [--name n] [--tab] <befehl>      Befehl in neuer Pane (Kind dieser Pane)
+mt agent [--name n] [--model m] [aufgabe]   Ollama-Agent: Claude Code mit Ollama-Modell
+mt send <p> <text> [--wait]             Text + Enter
+mt keys <p> enter|esc|ctrl+c|…          Tasten (z. B. Freigaben beantworten)
+mt wait <p> [--output X]                warten, bis die Pane fertig ist (Exit 2 = Zeit abgelaufen)
+mt read <p> [--lines N|--all]           Bildschirm als Text
+mt kill <p>                             nur Panes, die mit mt gestartet wurden
+```
+
+- **Ollama-Agent** auch im ✳-Claude-Menü. Modell unter Einstellungen → Agenten (Standard `kimi-k2.7-code:cloud`),
+  gestartet wird `ollama launch claude --model <m>`. Ohne globale Hooks bekommt der Agent sie über `--settings`.
+- Ist eine Kind-Pane fertig oder braucht sie eine Antwort, tippt MultiTerm `[MultiTerm] Pane #5 … ist fertig – mt read 5`
+  in die Claude-Session, die sie gestartet hat. Nie in eine Freigabe-Abfrage, nie während du dort tippst,
+  und nicht, wenn die Eltern-Pane ohnehin per `mt wait` auf genau diese Pane wartet (abschaltbar).
+- `mt` spricht mit dem lokalen Hook-Server (nur 127.0.0.1, Token pro Programmstart); außerhalb von MultiTerm geht es nicht.
+
 ## Allgemein
 
 - Tabs + frei teilbare Panes (rechts/unten, Trenner ziehbar, Doppelklick = 50/50)
