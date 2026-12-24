@@ -1,15 +1,14 @@
-"""Erzeugt build/icon.png (1024) und build/icon.ico (16–256) für MultiTerm.
+"""Creates build/icon.png (1024), build/icon.ico (16-256) and build/icon.icns.
 
-Motiv: dunkles Fenster mit drei Panes – links ein Prompt, rechts zwei Sitzungen
-mit Statuspunkt (blau = arbeitet, gelb = fertig/braucht dich). Unter 48 px nur
-noch der Prompt, damit es klein nicht matscht.
-Aufruf: python build/make_icon.py
+A dark window with three panes: a prompt on the left, two sessions with a status dot on the
+right (blue = working, yellow = done). Below 48 px only the prompt, so it stays readable.
+Usage: pip install pillow && python build/make_icon.py
 """
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parent
-SS = 4  # Supersampling
+SS = 4  # supersampling
 BG_TOP, BG_BOT = (30, 35, 45), (14, 16, 20)
 BORDER = (42, 48, 60)
 PANE, PANE_BORDER = (20, 23, 28), (40, 45, 56)
@@ -17,7 +16,7 @@ ACCENT, AMBER, MUTED = (122, 162, 247), (224, 175, 104), (70, 77, 92)
 
 
 def background(n):
-    """Abgerundetes Quadrat mit vertikalem Verlauf, Kantenlänge n (bereits supersampled)."""
+    """Rounded square with a vertical gradient, edge length n (already supersampled)."""
     m, r = int(n * 0.0625), int(n * 0.2)
     grad = Image.new("RGBA", (n, n))
     gd = ImageDraw.Draw(grad)
@@ -33,7 +32,7 @@ def background(n):
 
 
 def prompt(d, x, y, s, w):
-    """'>_' mit linker oberer Ecke (x, y) und Höhe s."""
+    """'>_' with its top left corner at (x, y) and height s."""
     d.line([(x, y), (x + s * 0.5, y + s * 0.5), (x, y + s)], fill=ACCENT, width=w, joint="curve")
     for cx, cy in [(x, y), (x, y + s)]:
         d.ellipse([cx - w / 2, cy - w / 2, cx + w / 2, cy + w / 2], fill=ACCENT)
@@ -85,4 +84,4 @@ imgs = [render(s) for s in sizes]
 imgs[-1].save(OUT / "icon.ico", format="ICO", sizes=[(s, s) for s in sizes], append_images=imgs[:-1])
 
 big.save(OUT / "icon.icns")
-print("icon.png, icon.ico, icon.icns geschrieben")
+print("icon.png, icon.ico, icon.icns written")

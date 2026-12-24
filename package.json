@@ -1,11 +1,13 @@
 {
   "name": "multiterm",
-  "version": "0.3.1",
-  "description": "MultiTerm - clean multi-pane terminal",
+  "version": "1.0.0",
+  "description": "Multi-pane terminal for Windows that keeps several Claude Code sessions in view",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "build-win": "electron-builder --win"
+    "test": "node --test test/i18n.test.mjs",
+    "smoke": "node test/smoke.mjs",
+    "build-win": "electron-builder --win --x64 --publish never"
   },
   "build": {
     "appId": "io.multiterm.app",
@@ -16,7 +18,10 @@
     "files": [
       "src/**/*",
       "build/icon.png",
-      "node_modules/**/*"
+      "LICENSE",
+      "node_modules/**/*",
+      "!**/*.{pdb,map,ts,mts}",
+      "!node_modules/@xterm/*/{src,typings}/**"
     ],
     "asarUnpack": [
       "node_modules/@lydell/**/*"
@@ -31,7 +36,16 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "MultiTerm"
+      "shortcutName": "MultiTerm",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "copyright": "Copyright © 2026 0AshByte0",
+    "electronFuses": {
+      "runAsNode": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
     }
   },
   "dependencies": {
@@ -44,9 +58,19 @@
     "@xterm/xterm": "^5.5.0"
   },
   "devDependencies": {
-    "electron": "^36.0.0",
-    "electron-builder": "^25.0.0"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   },
   "author": "0AshByte0",
-  "license": "MIT"
+  "license": "MIT",
+  "private": true,
+  "homepage": "https://github.com/0AshByte0/MultiTerm",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0AshByte0/MultiTerm.git"
+  },
+  "bugs": "https://github.com/0AshByte0/MultiTerm/issues",
+  "engines": {
+    "node": ">=22.12"
+  }
 }

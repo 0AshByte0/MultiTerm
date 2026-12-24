@@ -1,18 +1,31 @@
 # Changelog
 
+## 1.0.0 – 2026-12-24
+First public release.
+
+- New: English and German interface, follows Windows, can be changed in the settings (also applies to `mt`)
+- New: automated tests (`npm test`, `npm run smoke`)
+- Security: a network path printed by a program (OSC 9;9) is no longer used as the pane's folder. Windows would have logged in to that server
+- Security: the test switches (`MULTITERM_EVAL` …) only work when started from source, not in the installed app
+- Security: Electron 36 → 45, integrity check for the packaged app, the window can't request permissions
+- Fixed: links with hidden targets (OSC 8, as Claude Code prints them) open with Ctrl+Click
+- Fixed: after a crash the window reloads and restores its tabs instead of staying blank
+- Fixed: without Node.js the settings and `mt` say so, instead of every Claude session showing hook errors
+- Longer messages stay on screen long enough to read them
+
 ## 0.3.1 – 2026-11-15
-- `mt wait` direkt nach `mt run` wartet, bis der Befehl wirklich gelaufen ist (meldete vorher sofort „bereit“)
-- Von Hand gestartetes Claude (ohne Hooks) wird beim ersten `mt`-Aufruf als Claude-Session erkannt und bekommt Meldungen der Kind-Panes
-- Meldungen an die Eltern-Pane warten, solange dort ein Freigabe-Dialog offen ist (auch ohne Hooks)
-- `mt read` klebt keine Zeilen mehr zusammen, die Claude Code bis zum Rand mit Leerzeichen auffüllt
-- Ollama-Agenten bekommen ihren Arbeitsordner und „Windows-Pfade benutzen“ mit (schrieben vorher nach /tmp)
+- `mt wait` right after `mt run` waits until the command has really run
+- Claude started by hand (without hooks) is recognized on its first `mt` call and gets notes from its child panes
+- Notes to the parent pane wait while a permission dialog is open there, even without hooks
+- `mt read` no longer joins lines that Claude Code pads with spaces up to the edge
+- Ollama agents are told their working folder and to use Windows paths
 
 ## 0.3.0 – 2026-11-15
-- Neu: `mt`-Befehl in jeder Pane (ls, run, agent, send, keys, wait, read, kill): Agenten steuern andere Panes
-- Neu: Ollama-Agent (Claude Code mit Ollama-Modell) im Claude-Menü und als `mt agent`, Modell in den Einstellungen
-- Neu: Kind-Panes melden „fertig“ / „braucht Antwort“ an die Claude-Session, die sie gestartet hat
-- Pane-Kopfzeile zeigt die Nummer und die Eltern-Pane (`#2 ↳ #1`)
-- Agent-Panes kommen nach einem Neustart mit demselben Modell zurück
+- New: `mt` command in every pane (ls, run, agent, send, keys, wait, read, kill): agents control other panes
+- New: Ollama agent (Claude Code with an Ollama model) in the Claude menu and as `mt agent`
+- New: child panes report "done" / "needs an answer" to the Claude session that started them
+- The pane header shows its number and parent pane (`#2 ↳ #1`)
+- Agent panes come back with the same model after a restart
 
 ## 0.2.0 – 2026-11-07
-- Exakter Claude-Status über Hooks, Sitzungs-Übersicht, Befehlspalette, Designs, Drag & Drop
+- Exact Claude status through hooks, session overview, command palette, themes, drag & drop

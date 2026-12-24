@@ -1,9 +1,10 @@
-const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, clipboard, shell, dialog, Notification, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
+const I18N = require('./i18n.js');
 
 // Without an AppUserModelID Windows labels toasts "electron.app.…"; this one matches build.appId,
 // which the installer also puts on the Start-menu shortcut (that's where Windows takes name + icon from).
@@ -20,7 +21,7 @@ let pty;
 try {
   pty = require('@lydell/node-pty');
 } catch (err) {
-  app.whenReady().then(() => dialog.showErrorBox('MultiTerm', 'node-pty konnte nicht geladen werden:\n' + (err.stack || err)));
+  app.whenReady().then(() => dialog.showErrorBox('MultiTerm', `${t('ptyFailed')}\n${err.stack || err}`));
 }
 
 // ---------- persistence (plain JSON in userData) ----------
@@ -35,6 +36,7 @@ function writeJson(name, value) {
 }
 
 const DEFAULT_SETTINGS = {
+  language: 'auto', // follows Windows; or a language id from i18n.js
   defaultShell: 'powershell',
   fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, monospace",
   fontSize: 14,
@@ -54,8 +56,15 @@ const DEFAULT_SETTINGS = {
   agentNotes: true, // type a short note into the parent pane when a child pane is done
 };
 
+const systemLang = () => app.getPreferredSystemLanguages()[0] || app.getLocale();
+const currentLang = () => I18N.resolve(readJson('settings.json', {}).language, systemLang());
+const t = (key, vars) => I18N.translate(currentLang(), key, vars);
+
 // ---------- shells ----------
 function exists(p) { try { return fs.existsSync(p); } catch { return false; } }
+// Claude Code itself runs without Node.js, but its hooks and `mt` are small Node scripts
+const hasNode = () => (process.env.PATH || process.env.Path || '').split(path.delimiter)
+  .some((dir) => dir && exists(path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')));
 function detectShells() {
   if (process.platform !== 'win32') {
     const sh = process.env.SHELL || '/bin/bash';
@@ -78,12 +87,14 @@ const SHELLS = detectShells();
 
 // ---------- window ----------
 let win;
+let lastCrash = 0;
 const ptys = new Map(); // id -> { proc, buf }
 
 function createWindow() {
   const bounds = readJson('window.json', { width: 1280, height: 800 });
-  const testRun = !!process.env.MULTITERM_SCREENSHOT;
-  if (testRun) Object.assign(bounds, { x: 1920, y: 40 }); // second screen, never steals focus
+  const quiet = !!process.env.MULTITERM_SCREENSHOT;
+  const testRun = quiet && !app.isPackaged; // never in an installed copy: it runs code from env
+  if (quiet) Object.assign(bounds, { x: 1920, y: 40 }); // second screen, never steals focus
   win = new BrowserWindow({
     ...bounds,
     minWidth: 520,
@@ -103,7 +114,7 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.once('ready-to-show', () => (testRun ? win.showInactive() : win.show()));
+  win.once('ready-to-show', () => (quiet ? win.showInactive() : win.show()));
 
   // Dev aid: MULTITERM_SCREENSHOT=<file.png> captures the window after startup and quits.
   if (testRun) {
@@ -133,6 +144,17 @@ function createWindow() {
     }, 2500));
   }
 
+  // A crashed renderer would leave a dead window: start over, which also restores the saved tabs.
+  win.webContents.on('render-process-gone', (e, { reason }) => {
+    if (reason === 'clean-exit' || !win || win.isDestroyed()) return;
+    killPtys();
+    const again = Date.now() - lastCrash < 30000; // crashing right after the restart: don't loop
+    lastCrash = Date.now();
+    if (again) { dialog.showErrorBox('MultiTerm', t('rendererCrashed', { reason })); win.destroy(); return; }
+    win.webContents.once('did-finish-load', () => send('toast', t('rendererCrashed', { reason })));
+    win.webContents.reload();
+  });
+
   // keep the window from navigating away when something is dropped/clicked
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -144,10 +166,14 @@ function createWindow() {
     if (!win.isMaximized() && !win.isMinimized()) writeJson('window.json', win.getBounds());
   });
   win.on('closed', () => {
-    for (const { proc } of ptys.values()) { try { proc.kill(); } catch {} }
-    ptys.clear();
+    killPtys();
     win = null;
   });
+}
+
+function killPtys() {
+  for (const { proc } of ptys.values()) { try { proc.kill(); } catch {} }
+  ptys.clear();
 }
 
 function send(channel, payload) {
@@ -192,6 +218,7 @@ function childEnv(paneId) {
   const env = {
     ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm',
     MULTITERM_PANE_ID: String(paneId),
+    MULTITERM_LANG: currentLang(),
     PROMPT: `$e]9;9;$P$e\\${process.env.PROMPT || '$P$G'}`, // cmd
     PROMPT_COMMAND: 'printf "\\033]9;9;%s\\a" "$(pwd -W)"', // Git Bash
   };
@@ -206,7 +233,7 @@ function childEnv(paneId) {
 }
 
 ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd, command }) => {
-  if (!pty) return { ok: false, error: 'node-pty fehlt' };
+  if (!pty) return { ok: false, error: t('ptyMissing') };
   if (ptys.has(id)) return { ok: true };
   const sh = SHELLS.find((s) => s.id === shellId) || SHELLS[0];
   const hasCwd = !!(cwd && exists(cwd));
@@ -223,6 +250,7 @@ ipcMain.handle('pty-spawn', (e, { id, shellId, cols, rows, cwd, command }) => {
     ptys.set(id, entry);
     proc.onData((data) => { entry.buf += data; scheduleFlush(); });
     proc.onExit(({ exitCode }) => {
+      if (ptys.get(id) !== entry) return; // closed on purpose; after a reload the id may belong to a new pane
       if (entry.buf) { send('pty-data', { id, data: entry.buf }); entry.buf = ''; }
       ptys.delete(id);
       send('pty-exit', { id, exitCode });
@@ -253,15 +281,15 @@ ipcMain.handle('context-menu', (e, { hasSelection }) => new Promise((resolve) =>
   let picked = null;
   const item = (label, id, accelerator, enabled = true) => ({ label, accelerator, enabled, click: () => { picked = id; } });
   const menu = Menu.buildFromTemplate([
-    item('Kopieren', 'copy', 'Ctrl+Shift+C', hasSelection),
-    item('Einfügen', 'paste', 'Ctrl+V'),
-    item('Alles auswählen', 'selectAll', 'Ctrl+Shift+A'),
+    item(t('copy'), 'copy', 'Ctrl+Shift+C', hasSelection),
+    item(t('paste'), 'paste', 'Ctrl+V'),
+    item(t('selectAll'), 'selectAll', 'Ctrl+Shift+A'),
     { type: 'separator' },
-    item('Rechts teilen', 'splitRight', 'Ctrl+Shift+D'),
-    item('Unten teilen', 'splitDown', 'Ctrl+Shift+E'),
+    item(t('splitRight'), 'splitRight', 'Ctrl+Shift+D'),
+    item(t('splitDown'), 'splitDown', 'Ctrl+Shift+E'),
     { type: 'separator' },
-    item('Leeren', 'clear', 'Ctrl+Shift+K'),
-    item('Pane schließen', 'close', 'Ctrl+Shift+W'),
+    item(t('clear'), 'clear', 'Ctrl+Shift+K'),
+    item(t('closePane'), 'close', 'Ctrl+Shift+W'),
   ]);
   menu.popup({ window: win, callback: () => resolve(picked) });
 }));
@@ -270,18 +298,18 @@ ipcMain.handle('init', () => ({
   shells: SHELLS.map(({ id, name }) => ({ id, name })),
   settings: { ...DEFAULT_SETTINGS, ...readJson('settings.json', {}) },
   session: ownsSession ? readJson('session.json', null) : null,
-  platform: process.platform,
+  systemLang: systemLang(),
 }));
 ipcMain.on('save-settings', (e, s) => writeJson('settings.json', s));
 ipcMain.on('save-session', (e, s) => { if (ownsSession) writeJson('session.json', s); e.returnValue = true; });
-ipcMain.on('set-title', (e, t) => { if (win) win.setTitle(t); });
+ipcMain.on('set-title', (e, title) => { if (win) win.setTitle(title); });
 ipcMain.on('set-chrome', (e, { color, symbolColor, background }) => {
   if (!win) return;
   win.setTitleBarOverlay({ color, symbolColor, height: 38 });
   win.setBackgroundColor(background);
 });
 ipcMain.handle('pick-folder', async (e, start) => {
-  const r = await dialog.showOpenDialog(win, { title: 'Projektordner für Claude wählen', defaultPath: start || os.homedir(), properties: ['openDirectory'] });
+  const r = await dialog.showOpenDialog(win, { title: t('pickFolder'), defaultPath: start || os.homedir(), properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.on('flash', (e, on) => { if (win && !win.isDestroyed()) win.flashFrame(!!on); });
@@ -333,8 +361,8 @@ let mtSeq = 0;
 function mtCall(from, body, res) {
   const reply = (code, obj) => { if (!res.writableEnded) res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(obj)); };
   let msg;
-  try { msg = JSON.parse(body); } catch { reply(400, { ok: false, error: 'kein JSON' }); return; }
-  if (!win || win.isDestroyed()) { reply(503, { ok: false, error: 'kein MultiTerm-Fenster' }); return; }
+  try { msg = JSON.parse(body); } catch { reply(400, { ok: false, error: t('mtNoJson') }); return; }
+  if (!win || win.isDestroyed()) { reply(503, { ok: false, error: t('mtNoWindow') }); return; }
   const rid = ++mtSeq;
   mtPending.set(rid, reply);
   res.on('close', () => { if (mtPending.delete(rid)) send('mt-cancel', rid); }); // the caller gave up (Ctrl+C)
@@ -353,7 +381,7 @@ function installMt() {
     const dir = mtBinDir();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'mt.cjs'), fs.readFileSync(path.join(__dirname, 'mt.cjs')));
-    fs.writeFileSync(path.join(dir, 'mt.cmd'), '@node "%~dp0mt.cjs" %*\r\n'); // PowerShell + CMD
+    fs.writeFileSync(path.join(dir, 'mt.cmd'), '@echo off\r\nwhere /q node || (echo mt needs Node.js on the PATH: https://nodejs.org 1>&2 & exit /b 1)\r\nnode "%~dp0mt.cjs" %*\r\n'); // PowerShell + CMD
     fs.writeFileSync(path.join(dir, 'mt'), '#!/bin/sh\nexec node "$(dirname "$0")/mt.cjs" "$@"\n'); // Git Bash
   } catch (e) { console.error(e); }
 }
@@ -371,13 +399,13 @@ ipcMain.handle('agent-settings', () => {
     const hooks = readClaudeSettings().hooks || {};
     globalOn = HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook)));
   } catch {}
-  return { file: agentSettingsFile().replace(/\\/g, '/'), globalOn };
+  return { file: hasNode() ? agentSettingsFile().replace(/\\/g, '/') : '', globalOn };
 });
 
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'];
 const hookScript = () => path.join(app.getPath('userData'), 'claude-hook.cjs').replace(/\\/g, '/');
 const claudeSettingsFile = () => process.env.MULTITERM_CLAUDE_SETTINGS || path.join(os.homedir(), '.claude', 'settings.json');
-const isOurHook = (h) => /[\\/]claude-hook\.cjs/.test(h.command || ''); // SlimePet's is claude-code-hook.js
+const isOurHook = (h) => /[\\/]claude-hook\.cjs/.test(h.command || '');
 const withoutOurHooks = (list) => (list || [])
   .map((m) => ({ ...m, hooks: (m.hooks || []).filter((h) => !isOurHook(h)) }))
   .filter((m) => m.hooks.length);
@@ -393,12 +421,13 @@ function installHookScript() {
 ipcMain.handle('claude-hooks-get', () => {
   try {
     const hooks = readClaudeSettings().hooks || {};
-    return { ok: true, on: HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook))) };
+    return { ok: true, node: hasNode(), on: HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook))) };
   } catch (err) { return { ok: false, on: false, error: err.message }; }
 });
 ipcMain.handle('claude-hooks-set', (e, on) => {
   const file = claudeSettingsFile();
   try {
+    if (on && !hasNode()) throw new Error(t('hooksNoNode')); // every Claude session would show hook errors
     // A settings.json that doesn't parse throws here, before anything gets written.
     const cfg = readClaudeSettings();
     const hooks = cfg.hooks || {};
@@ -418,6 +447,9 @@ ipcMain.handle('claude-hooks-set', (e, on) => {
 });
 
 app.whenReady().then(() => {
+  // the page needs no camera, location, … – nothing it shows may ask for them
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
   installHookScript();
   installMt();
   installAgentSettings();

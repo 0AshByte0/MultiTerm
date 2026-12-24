@@ -1,69 +1,88 @@
 # MultiTerm
 
-Schlichtes Multi-Pane-Terminal für Windows (Electron + xterm.js + node-pty) – gebaut, um mehrere
-Claude-Code-Sessions nebeneinander im Blick zu haben.
+**A multi-pane terminal for Windows that keeps several Claude Code sessions in view.**
+See at a glance which session is working, which one is done and which one is waiting for you.
 
-## Claude-Sessions
-- **✳ Claude** in der Titelleiste (Ctrl+Shift+N): Ordner wählen oder aus „Zuletzt“, startet `claude` dort
-  („fortsetzen“ = `claude --continue`). Sessions werden automatisch als Raster angeordnet (Ctrl+Shift+G).
-- Jede Pane-Kopfzeile zeigt Titel, Projektordner und Status: blau pulsierend = arbeitet (mit Laufzeit),
-  orange Raute = wartet auf dich (Freigabe), gelb = fertig, rot = beendet. Der Tab zeigt den Sammelstatus.
-- **Sitzungs-Übersicht** (Ctrl+Shift+B): Seitenleiste mit allen Sessions, Klick springt hin. Ctrl+Shift+U springt
-  zur nächsten wartenden Session. Die Leiste erscheint, sobald eine Claude-Session offen ist.
-- Ist das Fenster nicht im Fokus: Taskleiste blinkt + Windows-Benachrichtigung (abschaltbar).
-- **Exakter Status** (Einstellungen → Claude → Aktivieren): trägt `claude-hook.cjs` in `~/.claude/settings.json` ein
-  (vorher Backup als `settings.json.multiterm-backup`, andere Hooks bleiben). Außerhalb von MultiTerm beendet sich der
-  Hook sofort. Erkennt auch ein von Hand getipptes `claude`. Ohne Hooks wird der Status aus der Ausgabe geschätzt.
-- Beim Neustart setzen Claude-Panes genau ihre Unterhaltung fort (`claude --resume <id>`, braucht die Hooks).
-  Ohne Hooks: `--continue`, bzw. die Auswahl, wenn sich mehrere Panes einen Ordner teilen.
-- Ctrl+V fügt auch Screenshots ein, Shift+Enter macht einen Zeilenumbruch.
-- Offene Sessions fragen vor dem Schließen nach (abschaltbar).
+[Deutsche Fassung](README.de.md) · [Download](https://github.com/0AshByte0/MultiTerm/releases/latest) · [Changelog](CHANGELOG.md)
 
-## Agenten untereinander (`mt`)
+![Four panes with the session overview on the left](docs/screenshot.png)
 
-Jede Pane hat den Befehl `mt` im PATH (liegt in `%APPDATA%\multiterm\bin`, wird bei jedem Start erneuert).
-Damit kann ein Agent (oder du) andere Panes starten, ihnen schreiben, auf sie warten und ihren Bildschirm lesen.
-Die Pane-Nummer steht in der Kopfzeile (`#2 ↳ #1` = Pane 2, gestartet von Pane 1).
+<sub>Demo folders, statuses set for the screenshot.</sub>
+
+## Install
+
+Download `MultiTerm-Setup-<version>.exe` from the [latest release](https://github.com/0AshByte0/MultiTerm/releases/latest).
+
+- Windows 10 (1809 or newer) or Windows 11, 64-bit.
+- The installer is **not code-signed**, so Windows SmartScreen warns about an unknown publisher. The release page lists its
+  SHA-256 checksum; or build it yourself, see below.
+- [Claude Code](https://claude.com/claude-code) for the Claude features. [Node.js](https://nodejs.org) on the PATH for the
+  exact status and the `mt` command. MultiTerm also works as a plain terminal without either.
+
+## Claude sessions
+
+- **✳ Claude** in the title bar (Ctrl+Shift+N): pick a folder and `claude` starts there. Sessions arrange themselves in a grid.
+- Every pane header shows title, folder and status: pulsing blue = working (with elapsed time), orange diamond = waiting for
+  you, yellow = done, red = exited. The tab shows the combined status.
+- **Session overview** (Ctrl+Shift+B) lists all sessions. Ctrl+Shift+U jumps to the next one that is waiting.
+- If the window is in the background, the taskbar flashes and a Windows notification tells you which session needs you.
+- **Exact status** (Settings → Claude → Enable) adds a small hook to `~/.claude/settings.json`. A backup is kept as
+  `settings.json.multiterm-backup`, your other hooks stay, and outside MultiTerm the hook exits at once.
+  Without it, the status is estimated from the output. Disable it there before you uninstall MultiTerm.
+- After a restart every pane resumes its own conversation (`claude --resume <id>`, needs the hooks; otherwise `--continue`).
+
+## Terminal
+
+- Tabs and freely split panes for PowerShell, CMD, Git Bash and WSL, detected automatically
+- Copy and paste through the real Windows clipboard: Ctrl+C with a selection, Ctrl+V, right-click
+- Drag tabs to sort them, drag a pane by its header onto another pane, a tab or the title bar
+- Command palette (Ctrl+Shift+P), search (Ctrl+Shift+F), zoom, three themes
+- Tabs, layout and folders are saved while you work and come back after a restart or a crash
+
+All shortcuts are listed in the settings (Ctrl+,).
+
+## `mt`: let agents control panes
+
+Every pane has an `mt` command. With it an agent (or you) can start other panes, write to them, wait for them and read
+their screen. The pane number is in the header (`#2 ↳ #1` = pane 2, started by pane 1).
 
 ```text
-mt ls                                   alle Panes mit Status
-mt run [--name n] [--tab] <befehl>      Befehl in neuer Pane (Kind dieser Pane)
-mt agent [--name n] [--model m] [aufgabe]   Ollama-Agent: Claude Code mit Ollama-Modell
-mt send <p> <text> [--wait]             Text + Enter
-mt keys <p> enter|esc|ctrl+c|…          Tasten (z. B. Freigaben beantworten)
-mt wait <p> [--output X]                warten, bis die Pane fertig ist (Exit 2 = Zeit abgelaufen)
-mt read <p> [--lines N|--all]           Bildschirm als Text
-mt kill <p>                             nur Panes, die mit mt gestartet wurden
+mt ls                                       all panes with their status
+mt run [--name n] [--tab] <command>         run a command in a new pane
+mt agent [--name n] [--model m] [task]      Claude Code with an Ollama model
+mt send <p> <text> [--wait]                 text + Enter
+mt keys <p> enter|esc|ctrl+c|…              press keys, e.g. to answer an approval
+mt wait <p> [--output X]                    wait until the pane is done (exit 2 = timed out)
+mt read <p> [--lines N|--all]               the screen as text
+mt kill <p>                                 only panes that were started with mt
 ```
 
-- **Ollama-Agent** auch im ✳-Claude-Menü. Modell unter Einstellungen → Agenten (Standard `kimi-k2.7-code:cloud`),
-  gestartet wird `ollama launch claude --model <m>`. Ohne globale Hooks bekommt der Agent sie über `--settings`.
-- Ist eine Kind-Pane fertig oder braucht sie eine Antwort, tippt MultiTerm `[MultiTerm] Pane #5 … ist fertig – mt read 5`
-  in die Claude-Session, die sie gestartet hat. Nie in eine Freigabe-Abfrage, nie während du dort tippst,
-  und nicht, wenn die Eltern-Pane ohnehin per `mt wait` auf genau diese Pane wartet (abschaltbar).
-- `mt` spricht mit dem lokalen Hook-Server (nur 127.0.0.1, Token pro Programmstart); außerhalb von MultiTerm geht es nicht.
+When a child pane is done or needs an answer, MultiTerm types a short note into the Claude session that started it, but
+never into a permission dialog and never while you are typing. You can switch this off.
 
-## Allgemein
+Any program in a pane can use `mt` to read and type into all panes. See [SECURITY.md](SECURITY.md).
 
-- Tabs + frei teilbare Panes (rechts/unten, Trenner ziehbar, Doppelklick = 50/50)
-- Tabs per Ziehen sortieren; Panes an der Kopfzeile ziehen: auf eine andere Pane, einen Tab oder in die Titelleiste (neuer Tab)
-- Befehlspalette (Ctrl+Shift+P), Designs Nacht / Graphit / Hell
-- PowerShell, CMD, Git Bash, WSL (automatisch erkannt)
-- Kopieren/Einfügen über die echte Windows-Zwischenablage: Ctrl+C (mit Auswahl), Ctrl+V,
-  Ctrl+Shift+C/V, Rechtsklick (Kopieren/Einfügen oder Kontextmenü), optional beim Markieren kopieren
-- Suche (Ctrl+Shift+F), Zoom (Ctrl+= / - / 0), Pane maximieren (Ctrl+Shift+Enter)
-- Links mit Ctrl+Klick öffnen, Dateien per Drag&Drop als Pfad einfügen
-- Tabs, Layouts und aktuelle Ordner werden alle 10 s gesichert und beim Start wiederhergestellt, auch nach einem Absturz
-  (PowerShell, CMD und Git Bash melden ihren Ordner per OSC 9;9; nur das erste Fenster schreibt die Sitzung)
+## Build from source
+
+Needs Node.js 22.12 or newer.
 
 ```bash
-npm install
-node node_modules/electron/install.js   # nur falls npm das Electron-Postinstall blockiert
+npm ci
 npm start
-npm run build-win                       # Installer nach dist/
+npm test              # texts complete in every language
+npm run smoke         # opens a real window with its own profile and checks shells, mt, hooks and layout
+npm run build-win     # installer in dist/
 ```
 
-Einstellungen/Sitzung: `%APPDATA%\multiterm\settings.json`, `session.json`.
+Plain JavaScript, no bundler: `src/main.js` (window, shells, hook server), `src/renderer/app.js` (layout, status, interface),
+`src/mt.cjs` (the `mt` command), `src/i18n.js` (texts). To add a language, copy a block in `src/i18n.js` and `src/mt.cjs`.
+Issues and pull requests are welcome.
 
-Testmodus: `MULTITERM_USERDATA=<dir> MULTITERM_SCREENSHOT=<png> [MULTITERM_EVAL=<js>] [MULTITERM_KEYS='[["Ctrl","V"]]'] [MULTITERM_CLAUDE_SETTINGS=<json>] npx electron .`
-(öffnet inaktiv auf dem zweiten Bildschirm; `MULTITERM_CLAUDE_SETTINGS` lenkt die Hook-Installation in eine Testdatei um)
+Settings and session are stored in `%APPDATA%\multiterm`.
+
+## License
+
+[MIT](LICENSE). Built with [Electron](https://www.electronjs.org), [xterm.js](https://xtermjs.org) and
+[node-pty](https://github.com/microsoft/node-pty) (all MIT).
+
+MultiTerm is an independent project and is not affiliated with Anthropic or Ollama.

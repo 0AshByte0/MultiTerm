@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('api', {
   focusWindow: () => ipcRenderer.send('focus-window'),
   notify: (id, title, body) => ipcRenderer.send('notify', { id, title, body }),
   onNotifyClick: (cb) => ipcRenderer.on('notify-click', (e, id) => cb(id)),
+  onToast: (cb) => ipcRenderer.on('toast', (e, msg) => cb(msg)),
   onMtCall: (cb) => ipcRenderer.on('mt-call', (e, d) => cb(d)),
   onMtCancel: (cb) => ipcRenderer.on('mt-cancel', (e, rid) => cb(rid)),
   mtReply: (r) => ipcRenderer.send('mt-reply', r),

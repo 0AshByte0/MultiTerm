@@ -2,7 +2,53 @@
 // Talks to MultiTerm's loopback server with the port + token every pane gets through env.
 const { MULTITERM_HOOK_PORT: port, MULTITERM_HOOK_TOKEN: token, MULTITERM_PANE_ID: self } = process.env;
 
-const HELP = `mt – Panes in MultiTerm steuern (auch für KI-Agenten)
+const TEXT = {
+  en: {
+    help: `mt – control panes in MultiTerm (for people and AI agents)
+
+Panes
+  mt ls                         all panes: number, name, status, folder, parent pane
+  mt run [opts] <command...>    run a command in a new pane (child of this pane)
+  mt agent [opts] [task...]     start an Ollama agent (Claude Code with an Ollama model),
+                                the task is sent as soon as it is ready
+  mt read <p> [--lines N|--all] screen + scrollback as text (default: 120 lines)
+  mt kill <p>                   close a pane
+
+Talk to programs
+  mt send <p> <text...>         insert text + Enter (--wait: wait for this turn,
+                                --force: even if the pane is waiting for an approval)
+  mt keys <p> <keys...>         press keys: enter esc tab up down left right
+                                backspace ctrl+c ctrl+d y n 1 2 3 …
+  mt wait <p>                   wait until the pane is no longer working
+                                (--output X: until X appears). Use this instead of sleep.
+
+Options for run/agent: --name <n>  --cwd <folder>  --tab (own tab instead of a split)
+  --down (split down instead of right)  --no-notify (no note to the parent pane)
+  agent: --model <ollama model> (default from the MultiTerm settings)
+General: --timeout <s> (default 110, below the 2 min limit of Claude's Bash tool),
+  --json (exact text; otherwise piped output is reduced to ASCII).
+  <p> is a pane number (5 or #5) or a name.
+Exit code: 0 ok, 1 error, 2 wait timed out (the pane keeps working).
+
+When a child pane is done or needs an approval, MultiTerm types a short note into
+the parent pane (Claude sessions only, never while you are typing).`,
+    unexpected: (code) => `unexpected answer from MultiTerm (HTTP ${code})`,
+    error: 'error', noAnswer: 'no answer from MultiTerm', gone: 'MultiTerm is no longer running',
+    status: { working: 'working', idle: 'ready', attention: 'done', waiting: 'waiting for approval', exited: 'exited', closed: 'closed' },
+    noPanes: 'no panes', head: ['PANE', 'NAME', 'STATUS', 'TYPE', 'FROM', 'FOLDER'], thisPane: '(* = this pane)',
+    outside: 'mt only works inside a MultiTerm pane.',
+    missing: (what) => `missing: ${what}. Help: mt help`, command: 'command', pane: 'pane', paneText: 'pane and text', paneKeys: 'pane and keys',
+    quote: (s) => ` “${s}”`,
+    started: (p, cmd) => `Pane ${p} started: ${cmd}`,
+    agentStarted: (p, model) => `Ollama agent ${p} (${model}) started`, taskSent: ', task sent', taskNotSent: (e) => `, task NOT sent: ${e}`,
+    next: (ref) => `Next: mt wait ${ref}  then  mt read ${ref}`,
+    sent: (id) => `sent to #${id}`, pressed: (id) => `keys pressed in #${id}`, closed: (id) => `Pane #${id} closed`,
+    unknown: (cmd) => `unknown command “${cmd}”. Help: mt help`,
+    still: (id) => `#${id} is still working (timed out) – again: mt wait ${id}`,
+    matched: (id, text, status) => `#${id}: “${text}” appeared (status: ${status})`,
+  },
+  de: {
+    help: `mt – Panes in MultiTerm steuern (auch für KI-Agenten)
 
 Panes
   mt ls                         alle Panes: Nummer, Name, Status, Ordner, Eltern-Pane
@@ -29,7 +75,24 @@ Allgemein: --timeout <s> (Standard 110, unter dem 2-min-Limit von Claudes Bash-W
 Exit-Code: 0 ok, 1 Fehler, 2 wait ist abgelaufen (die Pane arbeitet weiter).
 
 Wenn eine Kind-Pane fertig ist oder eine Freigabe braucht, tippt MultiTerm eine kurze
-Meldung in die Eltern-Pane (nur in Claude-Sessions, nie während du tippst).`;
+Meldung in die Eltern-Pane (nur in Claude-Sessions, nie während du tippst).`,
+    unexpected: (code) => `MultiTerm antwortet unerwartet (HTTP ${code})`,
+    error: 'Fehler', noAnswer: 'Keine Antwort von MultiTerm', gone: 'MultiTerm läuft nicht mehr',
+    status: { working: 'arbeitet', idle: 'bereit', attention: 'fertig', waiting: 'wartet auf Freigabe', exited: 'beendet', closed: 'geschlossen' },
+    noPanes: 'keine Panes', head: ['PANE', 'NAME', 'STATUS', 'ART', 'VON', 'ORDNER'], thisPane: '(* = diese Pane)',
+    outside: 'mt läuft nur in einer MultiTerm-Pane.',
+    missing: (what) => `Fehlt: ${what}. Hilfe: mt help`, command: 'Befehl', pane: 'Pane', paneText: 'Pane und Text', paneKeys: 'Pane und Tasten',
+    quote: (s) => ` „${s}“`,
+    started: (p, cmd) => `Pane ${p} gestartet: ${cmd}`,
+    agentStarted: (p, model) => `Ollama-Agent ${p} (${model}) gestartet`, taskSent: ', Aufgabe geschickt', taskNotSent: (e) => `, Aufgabe NICHT geschickt: ${e}`,
+    next: (ref) => `Weiter mit: mt wait ${ref}  dann  mt read ${ref}`,
+    sent: (id) => `an #${id} geschickt`, pressed: (id) => `Tasten an #${id} gedrückt`, closed: (id) => `Pane #${id} geschlossen`,
+    unknown: (cmd) => `Unbekannter Befehl „${cmd}“. Hilfe: mt help`,
+    still: (id) => `#${id} arbeitet noch (Wartezeit abgelaufen) – erneut: mt wait ${id}`,
+    matched: (id, text, status) => `#${id}: „${text}“ ist erschienen (Status: ${status})`,
+  },
+};
+const T = TEXT[process.env.MULTITERM_LANG] || TEXT.en;
 
 // Windows PowerShell reads a program's piped output in the OEM code page, so UTF-8 umlauts and
 // quotes arrive garbled (that's how agents call mt). Piped output therefore stays ASCII.
@@ -78,41 +141,42 @@ function call(op, args, waitSec = 0) {
       res.on('data', (d) => { data += d; });
       res.on('end', () => {
         let r;
-        try { r = JSON.parse(data); } catch { return reject(new Error(`MultiTerm antwortet unerwartet (HTTP ${res.statusCode})`)); }
-        if (!r.ok) return reject(new Error(r.error || 'Fehler'));
+        try { r = JSON.parse(data); } catch { return reject(new Error(T.unexpected(res.statusCode))); }
+        if (!r.ok) return reject(new Error(r.error || T.error));
         resolve(r.result);
       });
     });
-    req.setTimeout((waitSec + 30) * 1000, () => req.destroy(new Error('Keine Antwort von MultiTerm')));
-    req.on('error', (e) => reject(e.code === 'ECONNREFUSED' ? new Error('MultiTerm läuft nicht mehr') : e));
+    req.setTimeout((waitSec + 30) * 1000, () => req.destroy(new Error(T.noAnswer)));
+    req.on('error', (e) => reject(e.code === 'ECONNREFUSED' ? new Error(T.gone) : e));
     req.end(body);
   });
 }
 
+const ref = (r) => `#${r.id}${r.name ? T.quote(r.name) : ''}`;
 const pad = (s, n) => String(s).padEnd(n);
-const STATUS = { working: 'arbeitet', idle: 'bereit', attention: 'fertig', waiting: 'wartet auf Freigabe', exited: 'beendet' };
+const STATUS = T.status;
 
 function printLs(list) {
-  if (!list.length) { console.log('keine Panes'); return; }
+  if (!list.length) { console.log(T.noPanes); return; }
   const rows = list.map((p) => [
     `#${p.id}${p.self ? '*' : ''}`, p.name || p.label, STATUS[p.status] || p.status,
     p.kind === 'claude' ? (p.agent || 'claude') : 'shell', p.parent ? `#${p.parent}` : '', p.cwd || '',
   ]);
-  const head = ['PANE', 'NAME', 'STATUS', 'ART', 'VON', 'ORDNER'];
+  const head = T.head;
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
   for (const r of [head, ...rows]) console.log(r.map((c, i) => (i === r.length - 1 ? c : pad(c, w[i]))).join('  ').trimEnd());
-  console.log('(* = diese Pane)');
+  console.log(T.thisPane);
 }
 
 async function main() {
   const { cmd, args, opts } = parse(process.argv.slice(2));
-  if (!cmd || cmd === 'help' || opts.help) { console.log(HELP); return 0; }
-  if (!port || !token || !self) { console.error('mt läuft nur in einer MultiTerm-Pane.'); return 1; }
+  if (!cmd || cmd === 'help' || opts.help) { console.log(T.help); return 0; }
+  if (!port || !token || !self) { console.error(T.outside); return 1; }
   const timeout = Math.max(1, Number(opts.timeout) || 110);
   // JSON escapes everything outside ASCII, so --json is exact in every shell
   const json = (r) => JSON.stringify(r, null, 2).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   const out = (r, text) => { if (opts.json) console.log(json(r)); else if (text != null) console.log(text); };
-  const need = (n, what) => { if (args.length < n) throw new Error(`Fehlt: ${what}. Hilfe: mt help`); };
+  const need = (n, what) => { if (args.length < n) throw new Error(T.missing(what)); };
   // default folder: where mt is called (an agent's working folder), not where its pane started
   const where = { name: opts.name, cwd: require('path').resolve(opts.cwd || '.'), tab: !!opts.tab, down: !!opts.down, notify: !opts['no-notify'] };
 
@@ -123,58 +187,57 @@ async function main() {
       return 0;
     }
     case 'run': {
-      need(1, 'Befehl');
+      need(1, T.command);
       const r = await call('run', { ...where, command: args.join(' ') });
-      out(r, `Pane #${r.id}${r.name ? ` „${r.name}“` : ''} gestartet: ${r.command}`);
+      out(r, T.started(ref(r), r.command));
       return 0;
     }
     case 'agent': {
       const task = args.join(' ').trim();
       const r = await call('agent', { ...where, model: opts.model, task }, task ? 90 : 0);
-      out(r, `Ollama-Agent #${r.id}${r.name ? ` „${r.name}“` : ''} (${r.model}) gestartet${task ? (r.sent ? ', Aufgabe geschickt' : `, Aufgabe NICHT geschickt: ${r.error}`) : ''}.`
-        + `\nWeiter mit: mt wait ${r.name || r.id}  dann  mt read ${r.name || r.id}`);
+      out(r, `${T.agentStarted(ref(r), r.model)}${task ? (r.sent ? T.taskSent : T.taskNotSent(r.error)) : ''}.\n${T.next(r.name || r.id)}`);
       return 0;
     }
     case 'send': {
-      need(2, 'Pane und Text');
+      need(2, T.paneText);
       const r = await call('send', { target: args[0], text: args.slice(1).join(' '), force: !!opts.force, wait: !!opts.wait, timeout }, opts.wait ? timeout : 60);
       if (r.wait) { out(r, waitText(r.wait)); return r.wait.done ? 0 : 2; }
-      out(r, `an #${r.id} geschickt`);
+      out(r, T.sent(r.id));
       return 0;
     }
     case 'keys': {
-      need(2, 'Pane und Tasten');
+      need(2, T.paneKeys);
       const r = await call('keys', { target: args[0], keys: args.slice(1) });
-      out(r, `Tasten an #${r.id} gedrückt`);
+      out(r, T.pressed(r.id));
       return 0;
     }
     case 'wait': {
-      need(1, 'Pane');
+      need(1, T.pane);
       const r = await call('wait', { target: args[0], output: opts.output, timeout }, timeout);
       out(r, waitText(r));
       return r.done ? 0 : 2;
     }
     case 'read': {
-      need(1, 'Pane');
+      need(1, T.pane);
       const r = await call('read', { target: args[0], lines: opts.all ? 0 : Number(opts.lines) || 120 });
       if (opts.json) out(r); else process.stdout.write(r.text + '\n');
       return 0;
     }
     case 'kill': {
-      need(1, 'Pane');
+      need(1, T.pane);
       const r = await call('kill', { target: args[0] });
-      out(r, `Pane #${r.id} geschlossen`);
+      out(r, T.closed(r.id));
       return 0;
     }
     default:
-      throw new Error(`Unbekannter Befehl „${cmd}“. Hilfe: mt help`);
+      throw new Error(T.unknown(cmd));
   }
 }
 
 function waitText(r) {
   const s = STATUS[r.status] || r.status;
-  if (!r.done) return `#${r.id} arbeitet noch (Wartezeit abgelaufen) – erneut: mt wait ${r.id}`;
-  if (r.matched) return `#${r.id}: „${r.matched}“ ist erschienen (Status: ${s})`;
+  if (!r.done) return T.still(r.id);
+  if (r.matched) return T.matched(r.id, r.matched, s);
   return `#${r.id}: ${s}`;
 }
 
