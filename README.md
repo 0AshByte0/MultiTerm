@@ -1,6 +1,6 @@
 # MultiTerm
 
-**A multi-pane terminal for Windows that keeps several Claude Code sessions in view.**
+**A multi-pane terminal for Windows and macOS that keeps several Claude Code sessions in view.**
 See at a glance which session is working, which one is done and which one is waiting for you.
 
 [Deutsche Fassung](README.de.md) · [Download](https://github.com/0AshByte0/MultiTerm/releases/latest) · [Changelog](CHANGELOG.md)
@@ -11,13 +11,29 @@ See at a glance which session is working, which one is done and which one is wai
 
 ## Install
 
-Download `MultiTerm-Setup-<version>.exe` from the [latest release](https://github.com/0AshByte0/MultiTerm/releases/latest).
+Download the file for your system from the [latest release](https://github.com/0AshByte0/MultiTerm/releases/latest).
+The apps are **not signed with a paid certificate**, so both systems warn you the first time. The release page lists SHA-256
+checksums; or build it yourself, see below.
 
-- Windows 10 (1809 or newer) or Windows 11, 64-bit.
-- The installer is **not code-signed**, so Windows SmartScreen warns about an unknown publisher. The release page lists its
-  SHA-256 checksum; or build it yourself, see below.
+**Windows** 10 (1809 or newer) or 11, 64-bit: run `MultiTerm-Setup-<version>.exe`. If SmartScreen warns about an unknown
+publisher, choose *More info → Run anyway*.
+
+**macOS** 13 or newer, Apple Silicon: open `MultiTerm-<version>-mac-arm64.dmg` and drag MultiTerm to Applications. macOS blocks
+it because it is not notarized by Apple. Allow it once in the Terminal app, again after every update:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/MultiTerm.app
+```
+
+This removes the "downloaded from the internet" mark from MultiTerm only and skips Apple's malware check for it, so only do it
+with a file from this page. Without the command: try to open it once, then *System Settings → Privacy & Security → Open Anyway*.
+
+Also useful:
+
 - [Claude Code](https://claude.com/claude-code) for the Claude features. [Node.js](https://nodejs.org) on the PATH for the
   exact status and the `mt` command. MultiTerm also works as a plain terminal without either.
+
+Shortcuts below are for Windows. On macOS use Cmd instead of Ctrl; Ctrl+C always goes to the program in the terminal.
 
 ## Claude sessions
 
@@ -25,7 +41,7 @@ Download `MultiTerm-Setup-<version>.exe` from the [latest release](https://githu
 - Every pane header shows title, folder and status: pulsing blue = working (with elapsed time), orange diamond = waiting for
   you, yellow = done, red = exited. The tab shows the combined status.
 - **Session overview** (Ctrl+Shift+B) lists all sessions. Ctrl+Shift+U jumps to the next one that is waiting.
-- If the window is in the background, the taskbar flashes and a Windows notification tells you which session needs you.
+- If the window is in the background, the taskbar flashes (macOS: the Dock icon bounces) and a notification tells you which session needs you.
 - **Exact status** (Settings → Claude → Enable) adds a small hook to `~/.claude/settings.json`. A backup is kept as
   `settings.json.multiterm-backup`, your other hooks stay, and outside MultiTerm the hook exits at once.
   Without it, the status is estimated from the output. Disable it there before you uninstall MultiTerm.
@@ -33,8 +49,8 @@ Download `MultiTerm-Setup-<version>.exe` from the [latest release](https://githu
 
 ## Terminal
 
-- Tabs and freely split panes for PowerShell, CMD, Git Bash and WSL, detected automatically
-- Copy and paste through the real Windows clipboard: Ctrl+C with a selection, Ctrl+V, right-click
+- Tabs and freely split panes for PowerShell, CMD, Git Bash and WSL, or zsh, bash and fish on macOS, detected automatically
+- Copy and paste through the real system clipboard: Ctrl+C with a selection, Ctrl+V, right-click
 - Drag tabs to sort them, drag a pane by its header onto another pane, a tab or the title bar
 - Command palette (Ctrl+Shift+P), search (Ctrl+Shift+F), zoom, three themes
 - Tabs, layout and folders are saved while you work and come back after a restart or a crash
@@ -71,14 +87,15 @@ npm ci
 npm start
 npm test              # texts complete in every language
 npm run smoke         # opens a real window with its own profile and checks shells, mt, hooks and layout
-npm run build-win     # installer in dist/
+npm run build-win     # Windows installer in dist/
+npm run build-mac     # macOS disk image in dist/, only on a Mac
 ```
 
 Plain JavaScript, no bundler: `src/main.js` (window, shells, hook server), `src/renderer/app.js` (layout, status, interface),
 `src/mt.cjs` (the `mt` command), `src/i18n.js` (texts). To add a language, copy a block in `src/i18n.js` and `src/mt.cjs`.
 Issues and pull requests are welcome.
 
-Settings and session are stored in `%APPDATA%\multiterm`.
+Settings and session are stored in `%APPDATA%\multiterm`, on macOS in `~/Library/Application Support/MultiTerm`.
 
 ## License
 

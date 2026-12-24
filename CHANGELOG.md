@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0 – 2026-12-24
+- New: macOS version for Apple Silicon (macOS 13 or newer) with zsh, bash and fish, Cmd shortcuts and folder tracking in zsh and bash
+
 ## 1.0.0 – 2026-12-24
 First public release.
 

@@ -1,13 +1,14 @@
 {
   "name": "multiterm",
-  "version": "1.0.0",
-  "description": "Multi-pane terminal for Windows that keeps several Claude Code sessions in view",
+  "version": "1.1.0",
+  "description": "Multi-pane terminal for Windows and macOS that keeps several Claude Code sessions in view",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/i18n.test.mjs",
     "smoke": "node test/smoke.mjs",
-    "build-win": "electron-builder --win --x64 --publish never"
+    "build-win": "electron-builder --win --x64 --publish never",
+    "build-mac": "electron-builder --mac --arm64 --publish never"
   },
   "build": {
     "appId": "io.multiterm.app",
@@ -46,6 +47,22 @@
       "enableNodeCliInspectArguments": false,
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
     }
   },
   "dependencies": {

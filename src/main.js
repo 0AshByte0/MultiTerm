@@ -4,10 +4,12 @@ const fs = require('fs');
 const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 const I18N = require('./i18n.js');
 
 // Without an AppUserModelID Windows labels toasts "electron.app.…"; this one matches build.appId,
 // which the installer also puts on the Start-menu shortcut (that's where Windows takes name + icon from).
+const MAC = process.platform === 'darwin';
 const APP_ID = 'io.multiterm.app';
 app.setName('MultiTerm');
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
@@ -38,7 +40,7 @@ function writeJson(name, value) {
 const DEFAULT_SETTINGS = {
   language: 'auto', // follows Windows; or a language id from i18n.js
   defaultShell: 'powershell',
-  fontFamily: "'Cascadia Mono', 'Cascadia Code', Consolas, monospace",
+  fontFamily: MAC ? 'Menlo, Monaco, monospace' : "'Cascadia Mono', 'Cascadia Code', Consolas, monospace",
   fontSize: 14,
   lineHeight: 1.15,
   cursorStyle: 'bar',
@@ -67,8 +69,11 @@ const hasNode = () => (process.env.PATH || process.env.Path || '').split(path.de
   .some((dir) => dir && exists(path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')));
 function detectShells() {
   if (process.platform !== 'win32') {
-    const sh = process.env.SHELL || '/bin/bash';
-    return [{ id: 'default', name: path.basename(sh), file: sh, args: ['-l'] }];
+    // the user's own shell first: it is the default
+    const files = [process.env.SHELL, '/bin/zsh', '/bin/bash', '/opt/homebrew/bin/fish'].filter((f) => f && exists(f));
+    const names = new Set();
+    return files.map((file) => ({ id: path.basename(file), name: path.basename(file), file, args: ['-l'] }))
+      .filter((s) => !names.has(s.id) && names.add(s.id));
   }
   const sys = process.env.SystemRoot || 'C:\\Windows';
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
@@ -84,6 +89,20 @@ function detectShells() {
   return list;
 }
 const SHELLS = detectShells();
+
+// Apps started from Finder or the Dock get a bare PATH without Homebrew, nvm & co. Ask the login shell for the real one.
+function loadLoginPath() {
+  if (!MAC) return Promise.resolve();
+  return new Promise((resolve) => {
+    const child = execFile(SHELLS[0].file, ['-lic', 'printf "__MT__%s__MT__" "$PATH"'], { timeout: 5000 }, (err, stdout) => {
+      const m = /__MT__(.+?)__MT__/s.exec(stdout || '');
+      // fish prints its PATH list with spaces
+      if (m) process.env.PATH = SHELLS[0].id === 'fish' ? m[1].split(' ').join(':') : m[1];
+      resolve();
+    });
+    child.stdin?.end();
+  });
+}
 
 // ---------- window ----------
 let win;
@@ -101,7 +120,7 @@ function createWindow() {
     minHeight: 320,
     backgroundColor: '#0e1014',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#08090c', symbolColor: '#8b93a3', height: 38 },
+    ...(MAC ? { trafficLightPosition: { x: 13, y: 12 } } : { titleBarOverlay: { color: '#08090c', symbolColor: '#8b93a3', height: 38 } }),
     icon: ICON,
     show: false,
     webPreferences: {
@@ -112,7 +131,10 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
     },
   });
-  Menu.setApplicationMenu(null);
+  // macOS needs its menu for Cmd+Q, Cmd+H and copy/paste in text fields; terminals handle their keys first
+  Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
+  win.on('enter-full-screen', () => send('fullscreen', true)); // the traffic lights disappear
+  win.on('leave-full-screen', () => send('fullscreen', false));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => (quiet ? win.showInactive() : win.show()));
 
@@ -210,18 +232,31 @@ function shellArgs(sh, command, hasCwd) {
     case 'cmd': return ['/K', command];
     case 'gitbash': return ['--login', '-i', '-c', `${command}; exec bash --login -i`];
     case 'wsl': return [...base, '-e', 'bash', '-lic', `${command}; exec bash -l`];
-    default: return ['-lic', `${command}; exec ${sh.file} -l`];
+    case 'fish': return ['-lic', `set -x PATH "$MULTITERM_BIN" $PATH; ${command}; exec "${sh.file}" -l`];
+    // the startup files may have rebuilt PATH, and no prompt has run yet that would put mt back
+    default: return ['-lic', `export PATH="$MULTITERM_BIN:$PATH"; ${command}; ZDOTDIR="$MULTITERM_ZSH" exec "${sh.file}" -l`];
   }
 }
+
+// zsh reads its startup files from ZDOTDIR: src/zsh/.zshenv hooks in there and then hands over to the user's files
+const zshDir = () => path.join(app.getPath('userData'), 'zsh');
 
 function childEnv(paneId) {
   const env = {
     ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'MultiTerm',
     MULTITERM_PANE_ID: String(paneId),
     MULTITERM_LANG: currentLang(),
-    PROMPT: `$e]9;9;$P$e\\${process.env.PROMPT || '$P$G'}`, // cmd
-    PROMPT_COMMAND: 'printf "\\033]9;9;%s\\a" "$(pwd -W)"', // Git Bash
   };
+  if (process.platform === 'win32') {
+    env.PROMPT = `$e]9;9;$P$e\\${process.env.PROMPT || '$P$G'}`; // cmd
+    env.PROMPT_COMMAND = 'printf "\\033]9;9;%s\\a" "$(pwd -W)"'; // Git Bash
+  } else {
+    env.PROMPT_COMMAND = 'printf "\\033]9;9;%s\\a" "$PWD"'; // bash
+    Object.assign(env, { MULTITERM_BIN: mtBinDir(), MULTITERM_ZSH: zshDir(), ZDOTDIR: zshDir() });
+    if (process.env.ZDOTDIR) env.MULTITERM_USER_ZDOTDIR = process.env.ZDOTDIR;
+    // also missing when started from Finder; without it umlauts break
+    if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = 'en_US.UTF-8';
+  }
   if (hookPort) Object.assign(env, { MULTITERM_HOOK_PORT: String(hookPort), MULTITERM_HOOK_TOKEN: HOOK_TOKEN });
   // `mt` (see mt.cjs) comes first on PATH; Windows calls the variable "Path", so keep its spelling
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
@@ -281,15 +316,15 @@ ipcMain.handle('context-menu', (e, { hasSelection }) => new Promise((resolve) =>
   let picked = null;
   const item = (label, id, accelerator, enabled = true) => ({ label, accelerator, enabled, click: () => { picked = id; } });
   const menu = Menu.buildFromTemplate([
-    item(t('copy'), 'copy', 'Ctrl+Shift+C', hasSelection),
-    item(t('paste'), 'paste', 'Ctrl+V'),
-    item(t('selectAll'), 'selectAll', 'Ctrl+Shift+A'),
+    item(t('copy'), 'copy', MAC ? 'Cmd+C' : 'Ctrl+Shift+C', hasSelection),
+    item(t('paste'), 'paste', 'CmdOrCtrl+V'),
+    item(t('selectAll'), 'selectAll', 'CmdOrCtrl+Shift+A'),
     { type: 'separator' },
-    item(t('splitRight'), 'splitRight', 'Ctrl+Shift+D'),
-    item(t('splitDown'), 'splitDown', 'Ctrl+Shift+E'),
+    item(t('splitRight'), 'splitRight', 'CmdOrCtrl+Shift+D'),
+    item(t('splitDown'), 'splitDown', 'CmdOrCtrl+Shift+E'),
     { type: 'separator' },
-    item(t('clear'), 'clear', 'Ctrl+Shift+K'),
-    item(t('closePane'), 'close', 'Ctrl+Shift+W'),
+    item(t('clear'), 'clear', 'CmdOrCtrl+Shift+K'),
+    item(t('closePane'), 'close', 'CmdOrCtrl+Shift+W'),
   ]);
   menu.popup({ window: win, callback: () => resolve(picked) });
 }));
@@ -299,20 +334,24 @@ ipcMain.handle('init', () => ({
   settings: { ...DEFAULT_SETTINGS, ...readJson('settings.json', {}) },
   session: ownsSession ? readJson('session.json', null) : null,
   systemLang: systemLang(),
+  mac: MAC,
 }));
 ipcMain.on('save-settings', (e, s) => writeJson('settings.json', s));
 ipcMain.on('save-session', (e, s) => { if (ownsSession) writeJson('session.json', s); e.returnValue = true; });
 ipcMain.on('set-title', (e, title) => { if (win) win.setTitle(title); });
 ipcMain.on('set-chrome', (e, { color, symbolColor, background }) => {
   if (!win) return;
-  win.setTitleBarOverlay({ color, symbolColor, height: 38 });
+  if (!MAC) win.setTitleBarOverlay({ color, symbolColor, height: 38 });
   win.setBackgroundColor(background);
 });
 ipcMain.handle('pick-folder', async (e, start) => {
   const r = await dialog.showOpenDialog(win, { title: t('pickFolder'), defaultPath: start || os.homedir(), properties: ['openDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.on('flash', (e, on) => { if (win && !win.isDestroyed()) win.flashFrame(!!on); });
+ipcMain.on('flash', (e, on) => {
+  if (MAC) { if (on) app.dock.bounce('informational'); return; }
+  if (win && !win.isDestroyed()) win.flashFrame(!!on);
+});
 function focusWindow() { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } }
 ipcMain.on('focus-window', focusWindow);
 
@@ -382,7 +421,12 @@ function installMt() {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'mt.cjs'), fs.readFileSync(path.join(__dirname, 'mt.cjs')));
     fs.writeFileSync(path.join(dir, 'mt.cmd'), '@echo off\r\nwhere /q node || (echo mt needs Node.js on the PATH: https://nodejs.org 1>&2 & exit /b 1)\r\nnode "%~dp0mt.cjs" %*\r\n'); // PowerShell + CMD
-    fs.writeFileSync(path.join(dir, 'mt'), '#!/bin/sh\nexec node "$(dirname "$0")/mt.cjs" "$@"\n'); // Git Bash
+    fs.writeFileSync(path.join(dir, 'mt'), '#!/bin/sh\nexec node "$(dirname "$0")/mt.cjs" "$@"\n'); // Git Bash, macOS
+    fs.chmodSync(path.join(dir, 'mt'), 0o755);
+    if (process.platform !== 'win32') {
+      fs.mkdirSync(zshDir(), { recursive: true });
+      fs.writeFileSync(path.join(zshDir(), '.zshenv'), fs.readFileSync(path.join(__dirname, 'zsh', '.zshenv')));
+    }
   } catch (e) { console.error(e); }
 }
 
@@ -446,7 +490,8 @@ ipcMain.handle('claude-hooks-set', (e, on) => {
   } catch (err) { return { ok: false, on: !on, error: err.message }; }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await loadLoginPath();
   // the page needs no camera, location, … – nothing it shows may ask for them
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);

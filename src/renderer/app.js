@@ -4,6 +4,10 @@ const $ = (s) => document.querySelector(s);
 // texts live in ../i18n.js
 let lang = 'en';
 const t = (key, vars) => I18N.translate(lang, key, vars);
+// macOS: Cmd takes the place of Ctrl, so Ctrl+C & co. stay free for the programs in the terminal
+let mac = false;
+const mod = (e) => (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey);
+const kb = (keys) => (mac ? keys.replace(/Ctrl\+Shift\+/g, '⇧⌘').replace(/Ctrl\+(?!Tab)/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥⌘') : keys);
 const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
 
 const THEMES = {
@@ -99,10 +103,10 @@ function termOptions() {
     rightClickSelectsWord: false,
     drawBoldTextInBrightColors: true,
     fastScrollModifier: 'alt',
-    windowsPty: { backend: 'conpty' },
+    ...(mac ? {} : { windowsPty: { backend: 'conpty' } }),
     // OSC 8 links (text with a hidden target): same rule as visible links, and show where they lead
     linkHandler: {
-      activate: (ev, uri) => { if (ev.ctrlKey) api.openExternal(uri); },
+      activate: (ev, uri) => { if (mod(ev)) api.openExternal(uri); },
       hover: (ev, uri) => { ev.target.closest('.host').title = uri; },
       leave: (ev) => { ev.target.closest('.host')?.removeAttribute('title'); },
     },
@@ -116,10 +120,12 @@ const ICONS = {
   close: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
 };
 
+const quotePath = (p) => (mac ? (/^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`) : /\s/.test(p) ? `"${p}"` : p);
+
 function labelPaneButtons(head) {
   const titles = {
-    splitRight: `${t('splitRight')} (Ctrl+Shift+D)`, splitDown: `${t('splitDown')} (Ctrl+Shift+E)`,
-    zoom: `${t('maximize')} (Ctrl+Shift+Enter)`, close: `${t('close')} (Ctrl+Shift+W)`,
+    splitRight: `${t('splitRight')} (${kb('Ctrl+Shift+D')})`, splitDown: `${t('splitDown')} (${kb('Ctrl+Shift+E')})`,
+    zoom: `${t('maximize')} (${kb('Ctrl+Shift+Enter')})`, close: `${t('close')} (${kb('Ctrl+Shift+W')})`,
   };
   head.querySelectorAll('button').forEach((b) => { b.title = titles[b.dataset.a]; b.setAttribute('aria-label', b.title); });
 }
@@ -145,7 +151,7 @@ function createPane(tab, opts = {}) {
   const search = new SearchAddon.SearchAddon();
   term.loadAddon(fit);
   term.loadAddon(search);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => { if (ev.ctrlKey) api.openExternal(uri); }));
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((ev, uri) => { if (mod(ev)) api.openExternal(uri); }));
   term.loadAddon(new Unicode11Addon.Unicode11Addon());
   term.unicode.activeVersion = '11';
 
@@ -213,7 +219,7 @@ function createPane(tab, opts = {}) {
   root.addEventListener('drop', (e) => {
     e.preventDefault();
     const paths = [...e.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
-    if (paths.length) { term.paste(paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ')); term.focus(); }
+    if (paths.length) { term.paste(paths.map(quotePath).join(' ')); term.focus(); }
   });
 
   // Fit (and open/spawn lazily) whenever the pane's box changes. This also covers
@@ -387,7 +393,7 @@ window.addEventListener('focus', () => {
 function paneLabel(p) {
   if (p.name) return p.name;
   const title = cleanTitle(p.title);
-  if (title && !/^(powershell|pwsh|cmd|bash|wsl|claude)$/i.test(title)) return title;
+  if (title && !/^(powershell|pwsh|cmd|bash|zsh|fish|wsl|claude)$/i.test(title)) return title;
   return p.kind === 'claude' ? 'Claude' : p.shellName;
 }
 // the home folder shows as "~" instead of the user name, which says nothing about the pane
@@ -633,7 +639,8 @@ async function pasteInto(pane) {
   if (text && !pane.exited) pane.term.paste(text); // handles bracketed paste + line endings
   // No text, but a screenshot: Claude fetches the image from the clipboard itself once it gets its
   // paste key (Alt+V on Windows). Everything else gets the plain Ctrl+V back.
-  else if (!pane.exited && await api.clipHasImage()) api.input(pane.id, pane.kind === 'claude' ? '\x1bv' : '\x16');
+  // (On macOS that key is Ctrl+V, which already reaches every program directly.)
+  else if (!pane.exited && await api.clipHasImage() && (!mac || pane.kind === 'claude')) api.input(pane.id, pane.kind === 'claude' && !mac ? '\x1bv' : '\x16');
   pane.term.focus();
 }
 
@@ -669,8 +676,10 @@ function onTermKey(e, pane) {
   if (e.type !== 'keydown') return true;
   pane.touched = true; // only real typing counts — xterm also sends automatic replies via onData
   const k = e.key.toLowerCase();
-  const ctrl = e.ctrlKey && !e.altKey;
+  const ctrl = mod(e) && !e.altKey;
 
+  if (mac && ctrl && !e.shiftKey && k === 'c') { e.preventDefault(); copySelection(pane); return false; }
+  if (mac && ctrl && !e.shiftKey && k === 'a') { e.preventDefault(); pane.term.selectAll(); return false; }
   // Ctrl+C copies only when something is selected — otherwise it stays SIGINT.
   if (ctrl && !e.shiftKey && k === 'c' && pane.term.hasSelection()) { e.preventDefault(); copySelection(pane); return false; }
   if ((ctrl && e.shiftKey && k === 'c') || (ctrl && k === 'insert')) { e.preventDefault(); copySelection(pane); return false; }
@@ -679,7 +688,7 @@ function onTermKey(e, pane) {
   // Terminals can't tell Shift+Enter from Enter, so Claude gets its other newline key (Alt+Enter)
   if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && pane.kind === 'claude') { e.preventDefault(); api.input(pane.id, '\x1b\r'); return false; }
   // answering Claude's question: it is working again, whatever the next hook says
-  const interrupt = pane.hooked && (e.key === 'Escape' || (ctrl && k === 'c'));
+  const interrupt = pane.hooked && (e.key === 'Escape' || (e.ctrlKey && k === 'c'));
   if (interrupt) pane.interrupted = true;
   if (pane.status === 'waiting' && (interrupt || e.key === 'Enter' || /^[0-9]$/.test(e.key))) { pane.lastOutput = Date.now(); setStatus(pane, 'working'); }
 
@@ -689,7 +698,14 @@ function onTermKey(e, pane) {
 
 function handleShortcut(e) {
   const k = e.key.toLowerCase();
-  const ctrl = e.ctrlKey, shift = e.shiftKey, alt = e.altKey;
+  const ctrl = mod(e), shift = e.shiftKey, alt = e.altKey;
+
+  // the usual Mac keys work as well, and Cmd+W must close the pane, not the window
+  if (mac && ctrl && !shift && !alt) {
+    const plain = { t: () => newTab(), w: () => requestClosePane(activePane()), n: () => addClaudeSession(), f: openSearch, k: () => activePane()?.term.clear() }[k];
+    if (plain) { plain(); return true; }
+  }
+  if (mac && e.ctrlKey && !e.metaKey && !alt && k === 'tab') { cycleTab(shift ? -1 : 1); return true; }
 
   if (ctrl && shift && !alt) {
     switch (k) {
@@ -717,7 +733,7 @@ function handleShortcut(e) {
     if (e.code === 'Digit0' || e.code === 'Numpad0') { setFontSize(14); return true; }
     if (k === ',') { openSettings(); return true; }
   }
-  if (alt && !ctrl && !shift) {
+  if (alt && ctrl === mac && !shift) { // Option+arrow alone moves by words on macOS
     const dir = { arrowleft: 'left', arrowright: 'right', arrowup: 'up', arrowdown: 'down' }[k];
     if (dir) { focusDirection(dir); return true; }
   }
@@ -993,9 +1009,9 @@ const shellItems = () => SHELLS.map((s) => ({
 
 const claudeItems = () => {
   const items = [
-    { label: t('newSessionIn'), hint: 'Ctrl+Shift+N', onClick: () => addClaudeSession() },
+    { label: t('newSessionIn'), hint: kb('Ctrl+Shift+N'), onClick: () => addClaudeSession() },
     { label: t('ollamaIn'), hint: settings.ollamaModel || t('noModel'), title: t('ollamaHint'), onClick: () => addClaudeSession(null, false, true) },
-    { label: t('arrangeGrid'), hint: 'Ctrl+Shift+G', onClick: () => activeTab && regrid(activeTab) },
+    { label: t('arrangeGrid'), hint: kb('Ctrl+Shift+G'), onClick: () => activeTab && regrid(activeTab) },
   ];
   const recent = (settings.recentFolders || []).slice(0, 8);
   if (recent.length) {
@@ -1124,11 +1140,16 @@ function applyLanguage() {
   document.documentElement.lang = lang;
   for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = t(node.dataset.i18n);
   for (const node of document.querySelectorAll('[data-i18n-title]')) {
-    node.title = t(node.dataset.i18nTitle) + (node.dataset.keys ? ` (${node.dataset.keys})` : '');
+    node.title = t(node.dataset.i18nTitle) + (node.dataset.keys ? ` (${kb(node.dataset.keys)})` : '');
     node.setAttribute('aria-label', node.title);
   }
   for (const node of document.querySelectorAll('[data-i18n-placeholder]')) node.placeholder = t(node.dataset.i18nPlaceholder);
   for (const node of document.querySelectorAll('[data-i18n-label]')) node.setAttribute('aria-label', t(node.dataset.i18nLabel));
+  for (const dt of document.querySelectorAll('.keys dt')) {
+    dt.dataset.keys ??= dt.textContent;
+    dt.textContent = kb(dt.dataset.i18n ? t(dt.dataset.i18n) : dt.dataset.keys);
+  }
+  if (mac) $('#key-copy').textContent = t('copy'); // Ctrl+C always interrupts there
   for (const p of panes.values()) { labelPaneButtons(p.head); updateHeader(p); }
   renderTabBar();
 }
@@ -1192,7 +1213,7 @@ const bindSetting = (sel, key, read = (e) => e.value) =>
 bindSetting('#s-shell', 'defaultShell');
 bindSetting('#s-cshell', 'claudeShell');
 bindSetting('#s-notify', 'notify', (e) => e.checked);
-bindSetting('#s-font', 'fontFamily', (e) => e.value.trim() || "'Cascadia Mono', Consolas, monospace");
+bindSetting('#s-font', 'fontFamily', (e) => e.value.trim() || (mac ? 'Menlo, monospace' : "'Cascadia Mono', Consolas, monospace"));
 bindSetting('#s-size', 'fontSize', (e) => Math.max(8, Math.min(32, +e.value || 14)));
 bindSetting('#s-cursor', 'cursorStyle');
 bindSetting('#s-rclick', 'rightClick');
@@ -1322,25 +1343,25 @@ function paletteCommands() {
   const pane = activePane();
   return [
     ...claudePanes().map((p) => run(t('goTo', { name: folderName(p.cwd) || paneLabel(p) }), statusName(p.status), () => goToPane(p))),
-    run(t('newClaudeIn'), 'Ctrl+Shift+N', () => addClaudeSession()),
+    run(t('newClaudeIn'), kb('Ctrl+Shift+N'), () => addClaudeSession()),
     run(t('ollamaIn'), settings.ollamaModel || '', () => addClaudeSession(null, false, true)),
     ...(settings.recentFolders || []).slice(0, 8).flatMap((d) => [
       run(t('claudeStart', { name: folderName(d) }), d, () => addClaudeSession(d)),
       run(t('claudeResume', { name: folderName(d) }), d, () => addClaudeSession(d, true)),
     ]),
-    run(t('nextWaiting'), 'Ctrl+Shift+U', jumpToAttention),
-    run(t('toggleOverview'), 'Ctrl+Shift+B', toggleSidebar),
-    run(t('newTab'), 'Ctrl+Shift+T', () => newTab()),
+    run(t('nextWaiting'), kb('Ctrl+Shift+U'), jumpToAttention),
+    run(t('toggleOverview'), kb('Ctrl+Shift+B'), toggleSidebar),
+    run(t('newTab'), kb('Ctrl+Shift+T'), () => newTab()),
     ...SHELLS.map((s) => run(t('newTabWith', { name: s.name }), '', () => newTab({ shellId: s.id }))),
-    run(t('splitRight'), 'Ctrl+Shift+D', () => splitPane(pane, 'row')),
-    run(t('splitDown'), 'Ctrl+Shift+E', () => splitPane(pane, 'col')),
-    run(t('arrangeGrid'), 'Ctrl+Shift+G', () => activeTab && regrid(activeTab)),
-    run(t('maximize'), 'Ctrl+Shift+Enter', toggleZoom),
-    run(t('closePane'), 'Ctrl+Shift+W', () => requestClosePane(pane)),
-    run(t('search'), 'Ctrl+Shift+F', openSearch),
-    run(t('clearTerminal'), 'Ctrl+Shift+K', () => pane?.term.clear()),
+    run(t('splitRight'), kb('Ctrl+Shift+D'), () => splitPane(pane, 'row')),
+    run(t('splitDown'), kb('Ctrl+Shift+E'), () => splitPane(pane, 'col')),
+    run(t('arrangeGrid'), kb('Ctrl+Shift+G'), () => activeTab && regrid(activeTab)),
+    run(t('maximize'), kb('Ctrl+Shift+Enter'), toggleZoom),
+    run(t('closePane'), kb('Ctrl+Shift+W'), () => requestClosePane(pane)),
+    run(t('search'), kb('Ctrl+Shift+F'), openSearch),
+    run(t('clearTerminal'), kb('Ctrl+Shift+K'), () => pane?.term.clear()),
     ...Object.entries(THEMES).map(([id, th]) => run(t('themeNamed', { name: t(th.name) }), id === settings.theme ? t('active') : '', () => { settings.theme = id; applySettings(); saveSettings(); })),
-    run(t('settings'), 'Ctrl+,', openSettings),
+    run(t('settings'), kb('Ctrl+,'), openSettings),
   ];
 }
 
@@ -1419,6 +1440,7 @@ function agentCommand(model, shellId, claudeArgs = []) {
 }
 // Ollama models on Windows like to invent Linux paths (/tmp/...), which then land somewhere else
 function agentHint(cwd, shellId) {
+  if (mac) return [];
   const text = t('agentHint', { cwd });
   // PowerShell: single quotes are literal ($ and ` stay as they are); CMD/Bash: double quotes
   // (Windows paths can't contain ", and a trailing \ would escape the closing quote)
@@ -1740,6 +1762,9 @@ let systemLang = 'en';
   SHELLS = boot.shells;
   settings = boot.settings;
   systemLang = boot.systemLang;
+  mac = boot.mac;
+  document.documentElement.classList.toggle('mac', mac);
+  api.onFullscreen((on) => document.documentElement.classList.toggle('fullscreen', on));
   applyLanguage();
   applySettings();
   if (!SHELLS.some((s) => s.id === settings.defaultShell)) settings.defaultShell = SHELLS[0].id;

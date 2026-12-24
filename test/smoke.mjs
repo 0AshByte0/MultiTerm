@@ -16,16 +16,20 @@ fs.mkdirSync(work);
 
 // ---------- runs inside the window ----------
 const inWindow = async (work) => {
+  const win = !mac;
   const results = [];
   const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail: ok ? undefined : String(detail ?? '').slice(-1500) });
   const until = async (f, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await f()) return true; await sleep(150); } return false; };
   const text = (p) => screenText(p, 0);
   const type = (p, s) => api.input(p.id, `${s}\r`);
   // the marker is put together by the shell, so the echo of the typed line doesn't count
-  const ran = (p, cmd, n, ms) => { type(p, `${cmd}; echo ('DO'+'NE${n}')`); return until(() => text(p).includes(`DONE${n}`), ms); };
+  const ran = (p, cmd, n, ms) => { type(p, win ? `${cmd}; echo ('DO'+'NE${n}')` : `${cmd}; echo DO''NE${n}`); return until(() => text(p).includes(`DONE${n}`), ms); };
+
+  // PowerShell's prompt is known; elsewhere: something is on screen and it went quiet
+  const ready = (p) => p.spawnedAt && (win ? /PS /.test(text(p)) : text(p).trim() && Date.now() - p.spawnedAt > 1500 && Date.now() - p.lastOutput > 700);
 
   const first = activePane();
-  check('shell starts', await until(() => first.spawned && first.spawnedAt && /PS /.test(text(first)), 60000), text(first));
+  check('shell starts', await until(() => ready(first), 60000), text(first));
   check('shell runs a command', await ran(first, 'echo hi', 1), text(first));
   check('folder is tracked', await ran(first, `cd '${work}'`, 2) && await until(() => first.cwd.toLowerCase().endsWith('demo project')), first.cwd);
 
@@ -49,7 +53,8 @@ const inWindow = async (work) => {
   closePane(kid());
 
   // the hook script, fed the way Claude Code does it
-  await ran(first, `'{"hook_event_name":"PermissionRequest","session_id":"x","tool_name":"Bash"}' | node "$env:APPDATA_MT/claude-hook.cjs"; Start-Sleep 0`, 7);
+  const event = `'{"hook_event_name":"PermissionRequest","session_id":"x","tool_name":"Bash"}'`;
+  await ran(first, win ? `${event} | node "$env:APPDATA_MT/claude-hook.cjs"` : `echo ${event} | node "$APPDATA_MT/claude-hook.cjs"`, 7);
   // the prompt that follows says "Claude is gone" again, so look at what arrived instead of the final state
   check('hook reaches the window', window.__hooks.some((h) => h.id === first.id && h.event === 'PermissionRequest' && h.tool === 'Bash'), JSON.stringify(window.__hooks));
 
@@ -62,11 +67,24 @@ const inWindow = async (work) => {
   splitPane(first, 'row'); splitPane(activePane(), 'col'); splitPane(first, 'col');
   regrid(activeTab);
   const all = leaves(activeTab.root);
-  check('four panes start', await until(() => all.length === 4 && all.every((p) => p.spawnedAt && /PS /.test(text(p))), 60000), all.map(text).join('\n--\n'));
+  check('four panes start', await until(() => all.length === 4 && all.every(ready), 60000), all.map(text).join('\n--\n'));
   const pasted = all[3];
   api.input(pasted.id, 'echo typed-in-pane-four\r');
   check('panes are independent', await until(() => text(pasted).includes('typed-in-pane-four')) && !text(all[1]).includes('typed-in-pane-four'));
   all.forEach((p) => p.term.clear());
+
+  // keys: real key events, seen by the same handlers as typed ones
+  const press = (key, mods = {}) => handleShortcut(new KeyboardEvent('keydown', { key, ...mods }));
+  const cmd = mac ? 'metaKey' : 'ctrlKey';
+  const tabsBefore = tabs.length;
+  press('T', { [cmd]: true, shiftKey: true });
+  check('new tab by key', tabs.length === tabsBefore + 1);
+  if (mac) {
+    check('Ctrl+Shift+T belongs to the program on macOS', !press('T', { ctrlKey: true, shiftKey: true }));
+    check('Ctrl+C is never copy on macOS', onTermKey(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true }), activePane()) === true);
+  }
+  closeTab(activeTab);
+  check('back in the first tab', tabs.length === tabsBefore && activeTab === first.tab);
 
   // languages
   const other = lang === 'de' ? 'en' : 'de';

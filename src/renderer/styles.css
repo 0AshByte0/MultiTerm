@@ -92,6 +92,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .titlebar > *:not(.drag-space):not(.overlay-space) { -webkit-app-region: no-drag; }
 .drag-space { flex: 1; min-width: 40px; height: 100%; }
 .overlay-space { width: 140px; flex: none; }
+/* macOS: window buttons sit on the left, except in full screen */
+.mac .titlebar { padding-left: 80px; }
+.mac.fullscreen .titlebar { padding-left: 8px; }
+.mac .overlay-space { width: 8px; }
 
 .tabs { align-self: stretch; display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
@@ -228,7 +232,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .setting input:focus, .setting select:focus { border-color: var(--accent); }
 .setting input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 12px; }
-.keys dt { font-family: 'Cascadia Mono', Consolas, monospace; color: var(--text); }
+.keys dt { font-family: 'Cascadia Mono', Consolas, Menlo, monospace; color: var(--text); }
 .keys dd { color: var(--muted); }
 
 .modal-body, .palette-list, .session-list { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
