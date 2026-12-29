@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('api', {
   onMtCall: (cb) => ipcRenderer.on('mt-call', (e, d) => cb(d)),
   onMtCancel: (cb) => ipcRenderer.on('mt-cancel', (e, rid) => cb(rid)),
   mtReply: (r) => ipcRenderer.send('mt-reply', r),
+  teamPrepare: (opts) => ipcRenderer.invoke('team-prepare', opts),
   agentSettings: () => ipcRenderer.invoke('agent-settings'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
 });

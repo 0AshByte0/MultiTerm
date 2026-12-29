@@ -1,6 +1,6 @@
 // End-to-end check in a real MultiTerm window with its own profile. Never touches your settings,
 // your session or ~/.claude. Usage: npm run smoke [-- <folder for screenshots>]
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,8 @@ const shots = process.argv[2] ? path.resolve(process.argv[2]) : tmp;
 fs.mkdirSync(shots, { recursive: true });
 const work = path.join(tmp, 'demo project');
 fs.mkdirSync(work);
+const git = (...args) => execFileSync('git', ['-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
+git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'start');
 
 // ---------- runs inside the window ----------
 const inWindow = async (work) => {
@@ -57,6 +59,73 @@ const inWindow = async (work) => {
   await ran(first, win ? `${event} | node "$env:APPDATA_MT/claude-hook.cjs"` : `echo ${event} | node "$APPDATA_MT/claude-hook.cjs"`, 7);
   // the prompt that follows says "Claude is gone" again, so look at what arrived instead of the final state
   check('hook reaches the window', window.__hooks.some((h) => h.id === first.id && h.event === 'PermissionRequest' && h.tool === 'Bash'), JSON.stringify(window.__hooks));
+
+  // a restored session draws its screen before its first hook: that guess of "working" must not stick
+  Object.assign(first, { hooked: false, lastActive: Date.now() + 60000 }); setStatus(first, 'working');
+  const started = `'{"hook_event_name":"SessionStart","session_id":"x"}'`;
+  await ran(first, win ? `${started} | node "$env:APPDATA_MT/claude-hook.cjs"` : `echo ${started} | node "$APPDATA_MT/claude-hook.cjs"`, 10);
+  check('session start ends the guessed status', window.__hooks.some((h) => h.event === 'SessionStart' && h.status === 'idle'), JSON.stringify(window.__hooks));
+
+  // quotes survive `mt run` with several words (PowerShell itself needs \" to hand a quote to mt.cmd)
+  const q = win ? '\\"' : '"';
+  await ran(first, `mt run --name quoted node -p '${q}two words, ${q} + process.argv.length'`, 8);
+  const quoted = () => [...panes.values()].find((p) => p.name === 'quoted');
+  check('mt run keeps quoted arguments', await until(() => quoted() && text(quoted()).includes('two words, 1')), quoted() && text(quoted()));
+  if (quoted()) closePane(quoted());
+
+  // team tab, with stand-ins for claude and codex that echo what they are told
+  // never go on with the real ones: that would be a paid session
+  await ran(first, win ? "(Get-Command claude, codex).Source | % { 'FROM ' + (Split-Path $_ | Split-Path -Leaf) }" : 'for c in claude codex; do echo FROM $(basename $(dirname $(command -v $c))); done', 9);
+  const standIns = (text(first).match(/^FROM stand-ins/gm) || []).length === 2;
+  check('claude and codex are stand-ins', standIns, text(first));
+  if (standIns) {
+    await startTeam(work);
+    const team = activePane().team;
+    const by = (role) => [...panes.values()].find((p) => p.team && p.role === role);
+    const root = activeTab.root;
+    check('team layout: chief on top, claude left, codex right', team && root.dir === 'col' && root.a.paneId === by('chief').id
+      && root.b.dir === 'row' && root.b.a.paneId === by('claude').id && root.b.b.paneId === by('codex').id, JSON.stringify(root));
+    check('workers have their own worktrees', !team.shared && team.dirs.claude !== team.dirs.codex && /\.multiterm/.test(team.dirs.codex), JSON.stringify(team.dirs));
+    check('team programs start', await until(() => ['chief', 'claude', 'codex'].every((r) => /FAKE READY/.test(text(by(r))))), text(by('codex')));
+    const call = (role, op, a) => mtOp(op, a, by(role).id, 0).then((r) => ({ r }), (e) => ({ e: e.message }));
+    const given = await call('chief', 'task', { sub: 'add', to: by('codex').name, text: 'say "hi"' });
+    check('chief hands out a task', given.r?.n === 1 && await until(() => /GOT:.*say "hi"/.test(text(by('codex')).replace(/\n/g, ' '))), JSON.stringify(given) + text(by('codex')));
+    check('a worker cannot hand out tasks', (await call('codex', 'task', { sub: 'add', to: 'claude', text: 'x' })).e === t('teamChiefOnly'));
+    check('a worker cannot open shells', (await call('codex', 'run', { words: ['ls'] })).e === t('teamNotAllowed', { op: 'run' }));
+    check('a worker cannot read other tabs', (await call('codex', 'read', { target: first.id })).e === t('teamOnlyOwn'));
+    check('a worker cannot report foreign tasks', (await call('claude', 'task', { sub: 'done', n: 1, text: 'x' })).e === t('teamNotYourTask', { n: 1 }));
+    check('worker reports', (await call('codex', 'task', { sub: 'done', n: 1, text: 'all good' })).r?.state === 'reported' && (await call('chief', 'task', { sub: 'show', n: 1 })).r?.result === 'all good');
+    setStatus(by('codex'), 'waiting');
+    check('approvals stay with the user', (await call('chief', 'keys', { target: by('codex').id, keys: ['enter'] })).e === t('teamYourApproval', { id: by('codex').id }));
+    // Codex' own review is no question to you, its dialog is
+    const cx = by('codex'), draw = (s) => new Promise((r) => cx.term.write(`\x1b[2J\x1b[H${s}`, r));
+    cx.hooked = true; setStatus(cx, 'working');
+    await draw('Reviewing approval request (2s - esc to interrupt)');
+    const review = codexApproval(cx, 'x');
+    check('nobody types into a Codex pane under review', (await call('chief', 'send', { target: cx.id, text: 'x' })).e === t('teamYourApproval', { id: cx.id }));
+    // longer than the wait for an unknown screen; like Codex, keep redrawing the timer
+    for (let i = 0; i < 12; i++) {
+      await sleep(500);
+      await draw(`Reviewing approval request (${i}s - esc to interrupt)`);
+    }
+    check('a running Codex review stays quiet', cx.status === 'working' && !!cx.asking, cx.status);
+    await draw('Running tests'); await review;
+    check('a finished Codex review stays quiet', cx.status === 'working' && !cx.asking, cx.status);
+    await draw('Reviewing approval request'); const asked = codexApproval(cx, 'x'); await sleep(500);
+    await draw('Would you like to run the following command?'); await asked;
+    check('a Codex question is reported', cx.status === 'waiting', cx.status);
+    setStatus(cx, 'working'); await draw('something new'); await codexApproval(cx, 'x');
+    check('an unknown Codex screen is reported', cx.status === 'waiting', cx.status);
+    cx.hooked = false; setStatus(cx, 'idle');
+    team.tasks[0].round = MAX_ROUNDS;
+    check('rounds are limited', (await call('chief', 'task', { sub: 'redo', n: 1, text: 'again' })).e === t('teamRounds', { n: 1, max: MAX_ROUNDS }));
+    team.messages = MAX_MESSAGES;
+    check('messages are limited', (await call('chief', 'send', { target: by('claude').id, text: 'x' })).e === t('teamLimit', { n: MAX_MESSAGES }));
+    const saved = JSON.parse(JSON.stringify({ layout: serialize(activeTab.root), teams: saveTeams() }));
+    restoredTeams.set(team.id, saved.teams[0]);
+    check('team is restored with its roles', restoreOpts(saved.layout.a).role === 'chief' && /^codex .*-p multiterm$/.test(restoreOpts(saved.layout.b.b).command), JSON.stringify(saved));
+    closeTab(activeTab);
+  }
 
   // hooks on/off in a redirected settings.json; foreign entries survive
   const on = await api.claudeHooksSet(true), stateOn = await api.claudeHooksGet();
@@ -111,13 +180,19 @@ async function run(lang, view) {
   const data = path.join(tmp, `profile-${lang}`);
   fs.mkdirSync(data, { recursive: true });
   fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ language: lang, notify: false, agentNotes: false }));
+  // stand-ins come first on every PATH, so the test never starts a real (paid) session
+  const bin = path.join(data, 'stand-ins');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'fake.cjs'), "console.log('FAKE READY'); require('readline').createInterface({ input: process.stdin }).on('line', (l) => console.log('GOT: ' + l));");
+  for (const name of ['claude', 'codex']) if (process.platform === 'win32') fs.writeFileSync(path.join(bin, `${name}.cmd`), '@node "%~dp0fake.cjs"\r\n');
+  else fs.writeFileSync(path.join(bin, name), '#!/bin/sh\necho "FAKE READY"\nwhile IFS= read -r l; do echo "GOT: $l"; done\n', { mode: 0o755 });
   const claude = path.join(tmp, `claude-${lang}.json`);
   const foreign = { model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'foreign' }] }] } };
   fs.writeFileSync(claude, JSON.stringify(foreign));
   const shot = path.join(shots, `multiterm-${lang}.png`);
   const env = {
-    ...process.env, MULTITERM_USERDATA: data, APPDATA_MT: data.replace(/\\/g, '/'), MULTITERM_CLAUDE_SETTINGS: claude, MULTITERM_SCREENSHOT: shot,
-    MULTITERM_EVAL: `window.__hooks = []; api.onClaudeHook((h) => window.__hooks.push(h)); (${inWindow})(${JSON.stringify(work)})`,
+    ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CODEX_HOME: path.join(tmp, `codex-${lang}`), MULTITERM_USERDATA: data, APPDATA_MT: data.replace(/\\/g, '/'), MULTITERM_CLAUDE_SETTINGS: claude, MULTITERM_SCREENSHOT: shot,
+    MULTITERM_EVAL: `window.__hooks = []; api.onClaudeHook((h) => window.__hooks.push({ ...h, status: panes.get(h.id)?.status })); (${inWindow})(${JSON.stringify(work)})`,
     MULTITERM_EVAL2: view,
   };
   delete env.ELECTRON_RUN_AS_NODE;

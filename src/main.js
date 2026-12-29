@@ -6,6 +6,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const I18N = require('./i18n.js');
+const TEAM = require('./team.js');
 
 // Without an AppUserModelID Windows labels toasts "electron.app.…"; this one matches build.appId,
 // which the installer also puts on the Start-menu shortcut (that's where Windows takes name + icon from).
@@ -65,8 +66,9 @@ const t = (key, vars) => I18N.translate(currentLang(), key, vars);
 // ---------- shells ----------
 function exists(p) { try { return fs.existsSync(p); } catch { return false; } }
 // Claude Code itself runs without Node.js, but its hooks and `mt` are small Node scripts
-const hasNode = () => (process.env.PATH || process.env.Path || '').split(path.delimiter)
-  .some((dir) => dir && exists(path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node')));
+const onPath = (name) => (process.env.PATH || process.env.Path || '').split(path.delimiter)
+  .some((dir) => dir && (process.platform === 'win32' ? ['.exe', '.cmd'] : ['']).some((ext) => exists(path.join(dir, name + ext))));
+const hasNode = () => onPath('node');
 function detectShells() {
   if (process.platform !== 'win32') {
     // the user's own shell first: it is the default
@@ -170,6 +172,9 @@ function createWindow() {
   win.webContents.on('render-process-gone', (e, { reason }) => {
     if (reason === 'clean-exit' || !win || win.isDestroyed()) return;
     killPtys();
+    // the reloaded page knows nothing of calls the old one was handling: answer them instead of letting mt hang
+    for (const reply of mtPending.values()) reply(503, { ok: false, error: t('mtNoWindow') });
+    mtPending.clear();
     const again = Date.now() - lastCrash < 30000; // crashing right after the restart: don't loop
     lastCrash = Date.now();
     if (again) { dialog.showErrorBox('MultiTerm', t('rendererCrashed', { reason })); win.destroy(); return; }
@@ -257,13 +262,13 @@ function childEnv(paneId) {
     // also missing when started from Finder; without it umlauts break
     if (!env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LANG = 'en_US.UTF-8';
   }
-  if (hookPort) Object.assign(env, { MULTITERM_HOOK_PORT: String(hookPort), MULTITERM_HOOK_TOKEN: HOOK_TOKEN });
+  if (hookPort) Object.assign(env, { MULTITERM_HOOK_PORT: String(hookPort), MULTITERM_HOOK_TOKEN: paneToken(paneId) });
   // `mt` (see mt.cjs) comes first on PATH; Windows calls the variable "Path", so keep its spelling
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   env[pathKey] = `${mtBinDir()}${path.delimiter}${env[pathKey] || ''}`;
   // If MultiTerm itself was started from a Claude Code session, don't let the
   // panes think they are nested inside it.
-  for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k.startsWith('CLAUDE_CODE_')) delete env[k];
+  for (const k of Object.keys(env)) if (k === 'CLAUDECODE' || k === 'CODEX_THREAD_ID' || k.startsWith('CLAUDE_CODE_')) delete env[k];
   return env;
 }
 
@@ -332,7 +337,7 @@ ipcMain.handle('context-menu', (e, { hasSelection }) => new Promise((resolve) =>
 ipcMain.handle('init', () => ({
   shells: SHELLS.map(({ id, name }) => ({ id, name })),
   settings: { ...DEFAULT_SETTINGS, ...readJson('settings.json', {}) },
-  session: ownsSession ? readJson('session.json', null) : null,
+  session: ownsSession ? withLiveTeams(readJson('session.json', null)) : null,
   systemLang: systemLang(),
   mac: MAC,
 }));
@@ -369,11 +374,13 @@ ipcMain.on('notify', (e, { id, title, body }) => {
 // ---------- Claude Code hooks ----------
 // A small script in userData (stable path, also outside the asar) posts hook events to this
 // local server. It only listens on loopback and every pane gets the per-run token through env.
-const HOOK_TOKEN = crypto.randomBytes(16).toString('hex');
+const HOOK_SECRET = crypto.randomBytes(32);
+// one token per pane, so a program can't pass itself off as another pane
+const paneToken = (id) => crypto.createHmac('sha256', HOOK_SECRET).update(String(id)).digest('hex');
 let hookPort = 0;
 const hookServer = http.createServer((req, res) => {
   const id = Number(req.headers['x-multiterm-pane']);
-  if (req.method !== 'POST' || !['/hook', '/mt'].includes(req.url) || req.headers['x-multiterm-token'] !== HOOK_TOKEN || !id) {
+  if (req.method !== 'POST' || !['/hook', '/mt'].includes(req.url) || !id || req.headers['x-multiterm-token'] !== paneToken(id)) {
     res.writeHead(403).end();
     return;
   }
@@ -386,7 +393,7 @@ const hookServer = http.createServer((req, res) => {
     let h;
     try { h = JSON.parse(body); } catch { return; }
     send('claude-hook', {
-      id, event: h.hook_event_name, sessionId: h.session_id, cwd: h.cwd, message: h.message,
+      id, agent: req.headers['x-multiterm-agent'] === 'codex' ? 'codex' : 'claude', event: h.hook_event_name, sessionId: h.session_id, cwd: h.cwd, message: h.message,
       type: h.notification_type, reason: h.reason, tool: h.tool_name,
     });
   });
@@ -405,7 +412,7 @@ function mtCall(from, body, res) {
   const rid = ++mtSeq;
   mtPending.set(rid, reply);
   res.on('close', () => { if (mtPending.delete(rid)) send('mt-cancel', rid); }); // the caller gave up (Ctrl+C)
-  send('mt-call', { rid, from, op: String(msg.op || ''), args: msg.args || {}, claude: msg.claude === true });
+  send('mt-call', { rid, from, op: String(msg.op || ''), args: msg.args || {}, agent: ['claude', 'codex'].includes(msg.agent) ? msg.agent : '' });
 }
 ipcMain.on('mt-reply', (e, { rid, ok, result, error }) => {
   const reply = mtPending.get(rid);
@@ -434,17 +441,50 @@ function installMt() {
 // even when the global hooks are off. (With global hooks on they are left out, else every event counts twice.)
 const agentSettingsFile = () => path.join(app.getPath('userData'), 'agent-settings.json');
 function installAgentSettings() {
-  const hooks = Object.fromEntries(HOOK_EVENTS.map((ev) => [ev, [{ hooks: [{ type: 'command', command: `node "${hookScript()}"`, timeout: 3 }] }]]));
-  try { fs.writeFileSync(agentSettingsFile(), JSON.stringify({ hooks }, null, 2)); } catch (e) { console.error(e); }
+  try { fs.writeFileSync(agentSettingsFile(), JSON.stringify({ hooks: agentHooks() }, null, 2)); } catch (e) { console.error(e); }
 }
-ipcMain.handle('agent-settings', () => {
-  let globalOn = false;
+const agentHooks = () => Object.fromEntries(HOOK_EVENTS.map((ev) => [ev, [{ hooks: [{ type: 'command', command: `node "${hookScript()}"`, timeout: 3 }] }]]));
+function globalHooksOn() {
   try {
     const hooks = readClaudeSettings().hooks || {};
-    globalOn = HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook)));
-  } catch {}
-  return { file: hasNode() ? agentSettingsFile().replace(/\\/g, '/') : '', globalOn };
+    return HOOK_EVENTS.every((ev) => (hooks[ev] || []).some((m) => (m.hooks || []).some(isOurHook)));
+  } catch { return false; }
+}
+ipcMain.handle('agent-settings', () => ({ file: hasNode() ? agentSettingsFile().replace(/\\/g, '/') : '', globalOn: globalHooksOn() }));
+
+// ---------- team tab (see team.js) ----------
+const teamPromptFile = (id) => path.join(app.getPath('userData'), 'team', `${id}.md`);
+const teamSettingsFile = () => path.join(app.getPath('userData'), 'team-settings.json');
+const slashes = (file) => file.replace(/\\/g, '/');
+const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+function installTeamFiles() {
+  // Reading panes and the task list needs no approval. Not in here: run, send and keys, which could do anything.
+  const cfg = { permissions: { allow: ['task', 'ls', 'read', 'wait'].map((op) => `Bash(mt ${op}:*)`) } };
+  if (!globalHooksOn()) cfg.hooks = agentHooks();
+  writeJson('team-settings.json', cfg);
+  TEAM.installCodexProfile(codexHome(), hookScript());
+}
+ipcMain.handle('team-prepare', async (e, { dir, names, rounds }) => {
+  try {
+    const missing = ['node', 'claude', 'codex'].filter((name) => !onPath(name));
+    if (missing.length) return { ok: false, error: t('teamMissing', { names: missing.join(', ') }) };
+    if (!exists(dir)) return { ok: false, error: t('teamNoFolder', { dir }) };
+    installTeamFiles();
+    const id = `${new Date().toISOString().slice(5, 19).replace(/[-:]/g, '').replace('T', '-')}-${crypto.randomBytes(2).toString('hex')}`;
+    const { shared, dirs, error } = await TEAM.prepareFolders(dir, id);
+    fs.mkdirSync(path.dirname(teamPromptFile(id)), { recursive: true });
+    const folders = t(shared ? 'teamFoldersShared' : 'teamFoldersOwn', { claude: names.claude, codex: names.codex, claudeDir: dirs.claude, codexDir: dirs.codex });
+    fs.writeFileSync(teamPromptFile(id), t('teamPrompt', { claude: names.claude, codex: names.codex, folders, rounds }));
+    return { ok: true, warning: error, team: { id, dir, shared, dirs, promptFile: slashes(teamPromptFile(id)), settingsFile: slashes(teamSettingsFile()) } };
+  } catch (err) { return { ok: false, error: err.message }; }
 });
+// A team only comes back if its folders are still there: a pane without one would start in the home folder.
+function withLiveTeams(ses) {
+  if (!ses || !Array.isArray(ses.teams)) return ses;
+  ses.teams = ses.teams.filter((x) => x && x.dirs && exists(x.promptFile) && ['chief', ...TEAM.WORKERS].every((role) => exists(x.dirs[role])));
+  if (ses.teams.length) { try { installTeamFiles(); } catch (e) { console.error(e); } }
+  return ses;
+}
 
 const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'];
 const hookScript = () => path.join(app.getPath('userData'), 'claude-hook.cjs').replace(/\\/g, '/');

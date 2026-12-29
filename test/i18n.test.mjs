@@ -18,7 +18,7 @@ test('all languages have the same keys and placeholders', () => {
 
 test('every key used in the code exists', () => {
   const used = new Set();
-  for (const f of ['main.js', 'renderer/app.js']) for (const m of read(f).matchAll(/\bt\('(\w+)'/g)) used.add(m[1]);
+  for (const f of ['main.js', 'renderer/app.js', 'renderer/team.js']) for (const m of read(f).matchAll(/\bt\('(\w+)'/g)) used.add(m[1]);
   for (const m of read('renderer/index.html').matchAll(/data-i18n(?:-\w+)?="(\w+)"/g)) used.add(m[1]);
   assert.ok(used.size > 80);
   for (const key of used) assert.ok(key in STRINGS.en, key);

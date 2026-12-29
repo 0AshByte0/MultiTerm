@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 – 2026-12-29
+- New: team tab with a chief (Claude) on top, Claude Code and Codex below, separate Git worktrees and a shared task list (`mt task`)
+- New: Codex sessions are recognized as such, with their own label, notes and restore
+- Fixed: approvals that Codex reviews by itself no longer show up as "needs an answer", only real questions do
+- Security: every pane has its own token, so a program can't pass itself off as another pane
+- Fixed: `mt run` keeps the quotes of arguments (`mt run claude -p "two words"`)
+- Fixed: a restored session no longer stays on "working" although Claude is done
+- Fixed: after a window crash open `mt` calls fail at once instead of hanging
+
 ## 1.1.0 – 2026-12-24
 - New: macOS version for Apple Silicon (macOS 13 or newer) with zsh, bash and fish, Cmd shortcuts and folder tracking in zsh and bash
 

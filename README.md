@@ -47,6 +47,17 @@ Shortcuts below are for Windows. On macOS use Cmd instead of Ctrl; Ctrl+C always
   Without it, the status is estimated from the output. Disable it there before you uninstall MultiTerm.
 - After a restart every pane resumes its own conversation (`claude --resume <id>`, needs the hooks; otherwise `--continue`).
 
+## Team tab: Claude and Codex together
+
+**✳ Claude → Start team in folder…** opens a tab with three panes: the chief (Claude) on top, Claude Code and
+[Codex](https://github.com/openai/codex) below. You talk to the chief, it hands out tasks and brings the results together.
+
+- In a Git repository each worker gets its own worktree in `.multiterm/` and a branch `team/…`. They start at the last commit.
+  MultiTerm never deletes them: `git worktree remove <folder>`, then `git branch -d <branch>`. Without a repository all share the folder.
+- Approvals always stay with you. A task gets at most 3 rounds, and after 20 messages the team has to ask you.
+- Codex runs with the profile `~/.codex/multiterm.config.toml`, your `config.toml` stays as it is. On the first start Codex asks
+  whether you trust the hooks; without them its status is only estimated.
+
 ## Terminal
 
 - Tabs and freely split panes for PowerShell, CMD, Git Bash and WSL, or zsh, bash and fish on macOS, detected automatically
@@ -71,12 +82,13 @@ mt keys <p> enter|esc|ctrl+c|…              press keys, e.g. to answer an appr
 mt wait <p> [--output X]                    wait until the pane is done (exit 2 = timed out)
 mt read <p> [--lines N|--all]               the screen as text
 mt kill <p>                                 only panes that were started with mt
+mt task ls|add|show|redo|done               the task list of a team tab
 ```
 
-When a child pane is done or needs an answer, MultiTerm types a short note into the Claude session that started it, but
+When a child pane is done or needs an answer, MultiTerm types a short note into the Claude or Codex session that started it, but
 never into a permission dialog and never while you are typing. You can switch this off.
 
-Any program in a pane can use `mt` to read and type into all panes. See [SECURITY.md](SECURITY.md).
+Any program in a pane can use `mt` to read and type into all panes, except for the workers of a team tab. See [SECURITY.md](SECURITY.md).
 
 ## Build from source
 

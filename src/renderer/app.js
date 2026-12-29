@@ -165,6 +165,7 @@ function createPane(tab, opts = {}) {
     status: 'idle', lastIn: 0, lastOutput: 0, lastResize: 0, lastActive: 0, workStart: 0, spawnedAt: 0, lastNotify: 0,
     // mt: started by another pane (parentId), optional name, Ollama model of an agent pane
     name: opts.name || '', parentId: opts.parentId || 0, mtNotify: opts.notify !== false, agent: opts.agent || '',
+    team: opts.team || null, role: opts.role || '', // team tab, see team.js
     turn: 0, // counts working phases, so `mt send --wait` knows its own turn is over
   };
   panes.set(id, pane);
@@ -182,6 +183,7 @@ function createPane(tab, opts = {}) {
   term.onData((d) => {
     if (pane.exited) { if (d === '\r') closePane(pane); return; }
     pane.lastIn = pane.humanIn = Date.now(); // humanIn: someone types here, so mt doesn't type into their draft
+    if (d === '\r' && pane.role === 'chief') pane.team.messages = 0; // you spoke to the team, it may go on
     api.input(id, d);
   });
   term.onResize(({ cols, rows }) => { pane.lastResize = Date.now(); api.resize(id, cols, rows); });
@@ -195,7 +197,7 @@ function createPane(tab, opts = {}) {
     if (cwd) {
       if (isLocalDir(cwd[1])) pane.cwd = cwd[1];
       // only the shell itself reports this: it is back at its prompt, so Claude is gone, even after a crash
-      if (pane.kind === 'claude') claudeEnded(pane);
+      if (isAgent(pane)) claudeEnded(pane);
       updateHeader(pane);
       renderSidebar();
       return true;
@@ -297,10 +299,38 @@ function noteOutput(p) {
   p.lastActive = now;
 }
 
+// Codex reports every approval, also those its own automatic review answers within seconds. Only the screen tells
+// them apart, so look there before anyone is alerted. If neither shows up, better one alert too many.
+const CODEX_ASKS_RE = /Would you like to (run|grant|make|send)\b|Do you want to approve\b|Approve app tool call\?/i;
+const CODEX_REVIEWS_RE = /Reviewing (\d+ )?approval request/i;
+const needsApproval = (p) => p.status === 'waiting' || !!p.asking;
+async function codexApproval(p, message) {
+  const mine = p.asking = {}; // while this is set nobody but you may type into the pane
+  const start = Date.now();
+  let reviewed = 0;
+  while (!p.closed && !p.exited && p.asking === mine) {
+    // only what is visible: an old dialog in the scrollback must not count
+    const b = p.term.buffer.active;
+    const screen = Array.from({ length: p.term.rows }, (_, i) => b.getLine(b.baseY + i)?.translateToString(true) || '').join(' ').replace(/\s+/g, ' ');
+    const now = Date.now();
+    if (CODEX_ASKS_RE.test(screen)) { p.asking = null; needsYou(p, 'bell', message); return; }
+    if (CODEX_REVIEWS_RE.test(screen)) {
+      reviewed = now;
+      if (p.status !== 'working') setStatus(p, 'working');
+    } else if (reviewed ? now - reviewed > 1500 : now - start > 5000) {
+      p.asking = null;
+      if (!reviewed && !(p.lastTool > start)) needsYou(p, 'bell', message);
+      return;
+    }
+    await sleep(200);
+  }
+}
+
 const isWatched = (p) => document.hasFocus() && p.tab === activeTab && p.tab.activePane === p.id;
 
 function needsYou(p, reason, message) {
   if (p.closed) return;
+  if (reason === 'done') settleTask(p);
   notifyParent(p, reason, message);
   // A waiting Claude stays marked even in the pane you look at: it can't go on without an answer.
   if (p.hooked && reason === 'bell') setStatus(p, 'waiting');
@@ -312,9 +342,9 @@ function needsYou(p, reason, message) {
   if (!settings.notify || now - p.lastNotify < 10000) return;
   p.lastNotify = now;
   // title says which session and why, body where it lives (+ the tool's own message, e.g. Claude's permission prompt)
-  const who = p.kind === 'claude' ? `Claude · ${folderName(p.cwd) || paneLabel(p)}` : paneLabel(p);
+  const who = isAgent(p) ? `${agentName(p)} · ${sessionName(p)}` : paneLabel(p);
   const title = t(reason === 'bell' ? 'notifyNeeds' : 'notifyDone', { who });
-  const task = p.kind === 'claude' && paneLabel(p) !== 'Claude' ? paneLabel(p) : '';
+  const task = isAgent(p) && paneLabel(p) !== agentName(p) ? paneLabel(p) : '';
   const where = `${t('notifyTab', { tab: tabLabel(p.tab) })}${p.cwd ? ' · ' + p.cwd : ''}`;
   const body = [message && message.trim(), task, where].filter(Boolean).join('\n');
   api.notify(p.id, title, body);
@@ -325,29 +355,36 @@ api.onNotifyClick((id) => {
 });
 
 function claudeEnded(p) {
-  Object.assign(p, { hooked: false, kind: 'shell', sessionId: null, agent: '' });
+  Object.assign(p, { hooked: false, kind: 'shell', sessionId: null, agent: '', asking: null });
   setStatus(p, 'idle');
   renderTabBar();
 }
 
-api.onClaudeHook(({ id, event, sessionId, cwd, message, type, reason, tool }) => {
+api.onClaudeHook(({ id, agent, event, sessionId, cwd, message, type, reason, tool }) => {
   const p = panes.get(id);
   if (!p || p.closed) return;
   if (event === 'SessionEnd') {
     if (reason !== 'clear' && reason !== 'resume') claudeEnded(p); // otherwise a new SessionStart follows
     return;
   }
+  // until now "working" was only guessed from the output, and with hooks nothing would ever take it back
+  if (event === 'SessionStart' && !p.hooked && p.status === 'working') setStatus(p, 'idle');
   // also covers a `claude` typed into a plain shell pane, or hooks switched on mid-session
-  Object.assign(p, { hooked: true, kind: 'claude', sessionId: sessionId || p.sessionId });
+  Object.assign(p, { hooked: true, kind: agent === 'codex' ? 'codex' : 'claude', sessionId: sessionId || p.sessionId });
   if (cwd) p.cwd = cwd;
   const now = Date.now();
+  if (event === 'UserPromptSubmit' || event === 'Stop') p.asking = null;
   switch (event) {
     case 'UserPromptSubmit': p.workStart = now; p.lastOutput = now; p.interrupted = false; setStatus(p, 'working'); break;
     case 'PostToolUse':
-      p.lastOutput = now;
+      p.lastOutput = p.lastTool = now;
       if (p.status !== 'working') { p.workStart = p.workStart || now; setStatus(p, 'working'); }
       break;
-    case 'PermissionRequest': needsYou(p, 'bell', tool ? t('approvalFor', { tool }) : message); break;
+    case 'PermissionRequest': {
+      const what = tool ? t('approvalFor', { tool }) : message;
+      if (agent === 'codex') codexApproval(p, what); else needsYou(p, 'bell', what);
+      break;
+    }
     case 'Notification':
       // idle_prompt only says Claude has been waiting for your next prompt for a while
       if (type !== 'idle_prompt' && !/waiting for your input/i.test(message || '')) needsYou(p, 'bell', message);
@@ -393,8 +430,8 @@ window.addEventListener('focus', () => {
 function paneLabel(p) {
   if (p.name) return p.name;
   const title = cleanTitle(p.title);
-  if (title && !/^(powershell|pwsh|cmd|bash|zsh|fish|wsl|claude)$/i.test(title)) return title;
-  return p.kind === 'claude' ? 'Claude' : p.shellName;
+  if (title && !/^(powershell|pwsh|cmd|bash|zsh|fish|wsl|claude|codex)$/i.test(title)) return title;
+  return isAgent(p) ? agentName(p) : p.shellName;
 }
 // the home folder shows as "~" instead of the user name, which says nothing about the pane
 let homeDir = '';
@@ -404,6 +441,8 @@ const folderName = (dir) => {
   if (homeDir && trimDir(dir) === trimDir(homeDir)) return '~';
   return dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
 };
+// a worker's folder is just called "claude" or "codex", so team panes show the project
+const sessionName = (p) => (p.team ? `${folderName(p.team.dir)} · ${p.name}` : folderName(p.cwd) || paneLabel(p));
 const fmtDur = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 function updateHeader(p) {
@@ -453,7 +492,7 @@ function splitPane(pane, dir) {
   const found = findNode(tab.root, pane.id);
   if (!found) return;
   // splitting a Claude pane gives a plain shell in the same project folder
-  const fresh = createPane(tab, { shellId: pane.kind === 'claude' ? settings.defaultShell : pane.shellId, cwd: pane.cwd });
+  const fresh = createPane(tab, { shellId: isAgent(pane) ? settings.defaultShell : pane.shellId, cwd: pane.cwd });
   const node = found.node;
   delete node.paneId;
   Object.assign(node, { type: 'split', dir, ratio: 0.5, a: leaf(pane.id), b: leaf(fresh.id) });
@@ -485,7 +524,7 @@ function closePane(pane) {
   if (tab) focusPane(panes.get(tab.activePane), tab === activeTab);
 }
 
-const isLiveClaude = (p) => p.kind === 'claude' && !p.exited;
+const isLiveClaude = (p) => isAgent(p) && !p.exited;
 function closeWarning(list) {
   const live = list.filter(isLiveClaude);
   if (!settings.confirmClose || !live.length) return null;
@@ -776,7 +815,7 @@ function newTab(opts = {}, layout = null, title = null, activate = true) {
   const tab = makeTab(title || null);
   const build = (l) => (l && l.dir
     ? { type: 'split', dir: l.dir, ratio: l.ratio || 0.5, a: build(l.a), b: build(l.b) }
-    : leaf(createPane(tab, l ? restoreOpts(l) : opts).id));
+    : leaf(createPane(tab, l ? l.opts || restoreOpts(l) : opts).id));
   tab.root = build(layout);
   tab.activePane = leaves(tab.root)[0].id;
   renderTab(tab);
@@ -869,7 +908,7 @@ function cleanTitle(raw) {
 function tabLabel(tab) {
   if (tab.customTitle) return tab.customTitle;
   const all = leaves(tab.root);
-  if (all.filter((p) => p.kind === 'claude').length > 1) return 'Claude';
+  if (all.filter(isAgent).length > 1) return 'Claude';
   const p = panes.get(tab.activePane);
   return p ? paneLabel(p) : 'Terminal';
 }
@@ -1011,6 +1050,7 @@ const claudeItems = () => {
   const items = [
     { label: t('newSessionIn'), hint: kb('Ctrl+Shift+N'), onClick: () => addClaudeSession() },
     { label: t('ollamaIn'), hint: settings.ollamaModel || t('noModel'), title: t('ollamaHint'), onClick: () => addClaudeSession(null, false, true) },
+    { label: t('teamIn'), hint: 'Claude + Codex', title: t('teamHint'), onClick: () => startTeam() },
     { label: t('arrangeGrid'), hint: kb('Ctrl+Shift+G'), onClick: () => activeTab && regrid(activeTab) },
   ];
   const recent = (settings.recentFolders || []).slice(0, 8);
@@ -1033,6 +1073,10 @@ $('#claude-btn').addEventListener('click', (e) => toggleMenu(e.currentTarget, cl
 // =====================================================================
 // Claude sessions + grid
 // =====================================================================
+function rememberFolder(cwd) {
+  settings.recentFolders = [cwd, ...(settings.recentFolders || []).filter((d) => d.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
+  saveSettings();
+}
 async function addClaudeSession(cwd, resume = false, ollama = false) {
   const model = settings.ollamaModel;
   if (ollama && !validModel(model)) { toast(t('noValidModel')); return; }
@@ -1040,17 +1084,16 @@ async function addClaudeSession(cwd, resume = false, ollama = false) {
     cwd = await api.pickFolder((settings.recentFolders || [])[0]);
     if (!cwd) return;
   }
-  settings.recentFolders = [cwd, ...(settings.recentFolders || []).filter((d) => d.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
-  saveSettings();
+  rememberFolder(cwd);
   if (ollama) await refreshAgentCfg();
   const command = ollama ? agentCommand(model, settings.claudeShell) : resume ? 'claude --continue' : 'claude';
   const opts = { shellId: settings.claudeShell, cwd, command, kind: 'claude', agent: ollama ? model : '' };
 
   const tab = activeTab;
-  if (!tab) { newTab(opts); return; }
+  if (!tab || leaves(tab.root).some((p) => p.team)) { newTab(opts); return; } // a team keeps its layout
   const current = leaves(tab.root);
   const fresh = createPane(tab, opts);
-  if (current.length === 1 && current[0].kind !== 'claude' && !current[0].touched) {
+  if (current.length === 1 && !isAgent(current[0]) && !current[0].touched) {
     // the tab only holds an unused shell: replace it instead of squeezing next to it
     tab.root = leaf(fresh.id);
     destroyPane(current[0]);
@@ -1261,7 +1304,7 @@ api.onToast(toast);
 // session overview
 // =====================================================================
 const orderedPanes = () => tabs.flatMap((tab) => leaves(tab.root));
-const claudePanes = () => orderedPanes().filter((p) => p.kind === 'claude');
+const claudePanes = () => orderedPanes().filter(isAgent);
 
 function goToPane(p) {
   const tab = p.tab;
@@ -1289,11 +1332,11 @@ function renderSidebar() {
     if (p === activePane()) row.setAttribute('aria-current', 'true');
     const top = el('span', 'stop');
     const name = el('span', 'sname');
-    name.textContent = folderName(p.cwd) || paneLabel(p);
+    name.textContent = sessionName(p);
     const dot = el('span', 'dot');
     top.append(dot, name);
     const task = el('span', 'stask');
-    task.textContent = paneLabel(p) === 'Claude' ? tabLabel(p.tab) : paneLabel(p);
+    task.textContent = paneLabel(p) === agentName(p) || p.team ? tabLabel(p.tab) : paneLabel(p);
     const state = el('span', 'sstate');
     state.textContent = statusName(p.status) + (p.status === 'working' ? ` · ${fmtDur(Date.now() - p.workStart)}` : '');
     row.append(top, task, state);
@@ -1342,12 +1385,14 @@ function paletteCommands() {
   const run = (label, hint, action) => ({ label, hint, action });
   const pane = activePane();
   return [
-    ...claudePanes().map((p) => run(t('goTo', { name: folderName(p.cwd) || paneLabel(p) }), statusName(p.status), () => goToPane(p))),
+    ...claudePanes().map((p) => run(t('goTo', { name: sessionName(p) }), statusName(p.status), () => goToPane(p))),
     run(t('newClaudeIn'), kb('Ctrl+Shift+N'), () => addClaudeSession()),
     run(t('ollamaIn'), settings.ollamaModel || '', () => addClaudeSession(null, false, true)),
+    run(t('teamIn'), 'Claude + Codex', () => startTeam()),
     ...(settings.recentFolders || []).slice(0, 8).flatMap((d) => [
       run(t('claudeStart', { name: folderName(d) }), d, () => addClaudeSession(d)),
       run(t('claudeResume', { name: folderName(d) }), d, () => addClaudeSession(d, true)),
+      run(t('teamStart', { name: folderName(d) }), d, () => startTeam(d)),
     ]),
     run(t('nextWaiting'), kb('Ctrl+Shift+U'), jumpToAttention),
     run(t('toggleOverview'), kb('Ctrl+Shift+B'), toggleSidebar),
@@ -1547,6 +1592,19 @@ api.onMtCancel((rid) => {
 });
 
 // ---------- new panes: next to the caller (or in an own tab), without taking the focus ----------
+// One word is a command line and stays as it is ("npm test && echo ok"). Several words came through a shell that
+// already removed the quotes, so they are put back: mt run claude -p "two words"
+function joinWords(words, shellId) {
+  if (words.length < 2) return words[0].trim();
+  if (/^(powershell|pwsh)$/.test(shellId)) {
+    // Windows PowerShell 5.1 drops inner double quotes when it starts a program, unless they are escaped; 7 doesn't
+    const inner = (w) => (shellId === 'powershell' ? w.replace(/(\\*)"/g, '$1$1\\"') : w);
+    const quoted = words.map((w) => (/^[\w./\\:=+-]+$/.test(w) ? w : `'${inner(w).replace(/'/g, "''")}'`));
+    return (quoted[0].startsWith("'") ? '& ' : '') + quoted.join(' ');
+  }
+  if (shellId === 'cmd') return words.map((w) => (/[\s&|<>^()]/.test(w) || !w ? `"${w}"` : w)).join(' ');
+  return words.map((w) => (/^[\w./:=@%+,-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`)).join(' ');
+}
 function mtPlace(src, opts, { tab: ownTab, down }) {
   const o = { ...opts, eager: true };
   if (ownTab || !src) {
@@ -1573,7 +1631,7 @@ async function agentReady(p, maxMs = 90000) {
     if (p.hooked) { await sleep(1500); return; }
     // without hook reports (node missing, hooks broken) the startup output going quiet has to do
     const quietFor = Date.now() - p.lastOutput, up = p.spawnedAt ? Date.now() - p.spawnedAt : 0;
-    if (p.lastOutput && quietFor > 2500 && up > (agentCfg.file ? 20000 : 6000)) return;
+    if (p.lastOutput && quietFor > 2500 && up > (agentCfg.file && p.kind !== 'codex' ? 20000 : 6000) && !DIALOG_RE.test(screenText(p, 12))) return;
     await sleep(300);
   }
   throw new Error(t('mtAgentNotReady'));
@@ -1581,17 +1639,18 @@ async function agentReady(p, maxMs = 90000) {
 
 // ---------- notes to the parent pane ----------
 // Claude Code's permission/selection dialogs ("Do you want to proceed?", "❯ 1. Yes", "Esc to cancel")
-const DIALOG_RE = /Esc to (cancel|go back)|Do you want to |❯\s*\d+\.\s|Enter to (confirm|continue|select)/i;
+const DIALOG_RE = /Esc to (cancel|go back)|Do you want to |❯\s*\d+\.\s|Enter to (confirm|continue|select)|enter (confirm|continue) ·|Trust this folder\?|Hooks need review/i;
 function notifyParent(p, reason, message) {
   if (!settings.agentNotes || !p.mtNotify || !p.parentId) return;
   const parent = panes.get(p.parentId);
-  if (!parent || parent.closed || parent.exited || parent.kind !== 'claude') return;
+  if (!parent || parent.closed || parent.exited || !isAgent(parent)) return;
   // the parent is already waiting for exactly this pane
   if ([...waiters].some((w) => w.p === p && w.from === parent.id)) return;
   const who = `Pane #${p.id}${p.name ? ` ${t('quoted', { text: p.name })}` : ''}`;
   const note = reason === 'bell'
     ? t('noteNeeds', { who, id: p.id, message: message ? ` (${message.trim().replace(/\s+/g, ' ').slice(0, 120)})` : '' })
-    : t('noteDone', { who, id: p.id });
+    : p.lastTask ? t('noteTaskDone', { who, n: p.lastTask }) : t('noteDone', { who, id: p.id });
+  if (reason !== 'bell') p.lastTask = 0;
   if (p.lastNote === note && Date.now() - p.lastNoteAt < 5000) return; // hooks can report the same thing twice
   Object.assign(p, { lastNote: note, lastNoteAt: Date.now() });
   (async () => {
@@ -1599,20 +1658,20 @@ function notifyParent(p, reason, message) {
     const end = Date.now() + 120000;
     // without hooks a dialog isn't reported, so look at the screen for one
     const dialogOpen = () => !parent.hooked && DIALOG_RE.test(screenText(parent, 12));
-    while (parent.status === 'waiting' || Date.now() - (parent.humanIn || 0) < 3000 || dialogOpen()) {
+    while (needsApproval(parent) || Date.now() - (parent.humanIn || 0) < 3000 || dialogOpen()) {
       if (Date.now() > end || parent.closed || parent.exited) return;
       await sleep(1000);
     }
-    if (!parent.closed && parent.kind === 'claude') await typeInto(parent, note);
+    if (!parent.closed && isAgent(parent)) await typeInto(parent, note);
   })();
 }
 
 // ---------- the calls ----------
-api.onMtCall(async ({ rid, from, op, args, claude }) => {
+api.onMtCall(async ({ rid, from, op, args, agent }) => {
   // a hand-started Claude without hooks would otherwise count as a shell and get no notes
   const caller = panes.get(from);
-  if (claude && caller && !caller.closed && caller.kind !== 'claude') {
-    caller.kind = 'claude';
+  if (agent && caller && !caller.closed && !isAgent(caller)) {
+    caller.kind = agent;
     updateHeader(caller);
     renderTabBar();
   }
@@ -1623,15 +1682,19 @@ api.onMtCall(async ({ rid, from, op, args, claude }) => {
 async function mtOp(op, a, from, rid) {
   const src = panes.get(from) && !panes.get(from).closed ? panes.get(from) : null;
   const notSelf = (p) => { if (p.id === from) throw new Error(t('mtOwnPane')); return p; };
+  teamGuard(src, op, a);
   switch (op) {
-    case 'ls': return orderedPanes().map((p) => paneInfo(p, from));
+    case 'task': return taskOp(src, a);
+    case 'ls': return orderedPanes().filter((p) => !src?.team || src.role === 'chief' || p.team === src.team).map((p) => paneInfo(p, from));
     case 'run': {
-      const command = String(a.command || '').trim();
-      if (!command) throw new Error(t('mtNoCommand'));
+      const words = (a.words || []).map(String);
+      if (!words.join('').trim()) throw new Error(t('mtNoCommand'));
       checkName(a.name);
-      const claude = /^(claude|ollama\s+launch\s+claude)\b/i.test(command);
-      const shellId = claude ? settings.claudeShell : src && src.kind !== 'claude' ? src.shellId : settings.defaultShell;
-      const p = mtPlace(src, { shellId, cwd: a.cwd || src?.cwd, command, kind: claude ? 'claude' : 'shell', name: a.name, parentId: src ? from : 0, notify: a.notify }, a);
+      const plain = words.join(' ').trim();
+      const kind = /^(claude|ollama\s+launch\s+claude)\b/i.test(plain) ? 'claude' : /^codex(?!\s+(exec|e|review|login|logout|mcp|sandbox|debug)\b)(\s|$)/i.test(plain) ? 'codex' : 'shell';
+      const shellId = kind !== 'shell' ? settings.claudeShell : src && !isAgent(src) ? src.shellId : settings.defaultShell;
+      const command = joinWords(words, shellId);
+      const p = mtPlace(src, { shellId, cwd: a.cwd || src?.cwd, command, kind, name: a.name, parentId: src ? from : 0, notify: a.notify }, a);
       p.mtFresh = true;
       return { id: p.id, name: p.name, command };
     }
@@ -1657,7 +1720,7 @@ async function mtOp(op, a, from, rid) {
     case 'send': {
       const p = notSelf(findTarget(a.target));
       if (p.exited) throw new Error(t('mtIsExited', { id: p.id }));
-      if (p.status === 'waiting' && !a.force) throw new Error(t('mtNeedsApproval', { id: p.id }));
+      if (needsApproval(p) && !a.force) throw new Error(t('mtNeedsApproval', { id: p.id }));
       await quietInput(p);
       const turn = p.turn;
       await typeInto(p, String(a.text ?? ''));
@@ -1685,7 +1748,7 @@ async function mtOp(op, a, from, rid) {
     case 'kill': {
       const p = notSelf(findTarget(a.target));
       // agents may only close what was started through mt, never your own sessions
-      if (!p.parentId) throw new Error(t('mtNotYours', { id: p.id }));
+      if (!p.parentId || p.team) throw new Error(t('mtNotYours', { id: p.id }));
       closePane(p);
       return { id: p.id };
     }
@@ -1712,7 +1775,19 @@ function countClaudeFolders(layouts) {
   layouts.forEach(walk);
   return m;
 }
+const restoredTeams = new Map();
 function restoreOpts(l) {
+  const team = l.team && restoredTeams.get(l.team);
+  if (team && team.dirs[l.role]) {
+    // the agent had already ended: only its shell comes back, still as part of the team
+    if (l.kind === 'shell') return { shellId: l.shell, cwd: l.cwd, name: l.name, team, role: l.role };
+    return { ...teamPaneOpts(team, l.role, l.name, l.sessionId), cwd: team.dirs[l.role] };
+  }
+  if (l.team) return { shellId: l.shell, name: l.name }; // its folders are gone
+  if (l.kind === 'codex') {
+    const id = /^[0-9a-f-]{36}$/i.test(l.sessionId || '') ? l.sessionId : '--last';
+    return { shellId: l.shell, cwd: l.cwd, name: l.name, kind: 'codex', sessionId: l.sessionId, command: `codex resume ${id}` };
+  }
   if (l.kind !== 'claude') return { shellId: l.shell, cwd: l.cwd, name: l.name };
   // an Ollama agent comes back as one, with the same model
   if (l.agent && validModel(l.agent)) {
@@ -1730,7 +1805,7 @@ function restoreOpts(l) {
 function serialize(node) {
   if (node.type === 'leaf') {
     const p = panes.get(node.paneId);
-    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind, sessionId: p.sessionId || undefined, agent: p.agent || undefined, name: p.name || undefined } : {};
+    return p ? { shell: p.shellId, cwd: p.cwd, kind: p.kind, sessionId: p.sessionId || undefined, agent: p.agent || undefined, name: p.name || undefined, team: p.team?.id, role: p.role || undefined } : {};
   }
   return { dir: node.dir, ratio: +node.ratio.toFixed(3), a: serialize(node.a), b: serialize(node.b) };
 }
@@ -1738,7 +1813,7 @@ function serialize(node) {
 let savedSession = '';
 function persistSession() {
   if (!tabs.length) return;
-  const state = { active: tabs.indexOf(activeTab), tabs: tabs.map((tab) => ({ title: tab.customTitle, layout: serialize(tab.root) })) };
+  const state = { active: tabs.indexOf(activeTab), tabs: tabs.map((tab) => ({ title: tab.customTitle, layout: serialize(tab.root) })), teams: saveTeams() };
   const json = JSON.stringify(state);
   if (json !== savedSession) { savedSession = json; api.saveSession(state); }
 }
@@ -1774,8 +1849,10 @@ let systemLang = 'en';
   await refreshAgentCfg(); // restored agent panes need it for their command
   const ses = boot.session;
   if (settings.restoreSession && ses && Array.isArray(ses.tabs) && ses.tabs.length) {
+    for (const team of ses.teams || []) restoredTeams.set(team.id, { ...team, tasks: team.tasks || [], messages: 0 });
     restoreFolderCount = countClaudeFolders(ses.tabs.map((saved) => saved.layout));
     for (const saved of ses.tabs) newTab({}, saved.layout, saved.title, false);
+    restoredTeams.forEach(linkTeam);
     activateTab(tabs[Math.max(0, Math.min(ses.active | 0, tabs.length - 1))]);
   } else {
     newTab();

@@ -58,6 +58,18 @@ Die Kürzel unten gelten für Windows. Auf macOS Cmd statt Ctrl; Ctrl+C geht dor
 
 Alle Tastenkürzel stehen in den Einstellungen (Ctrl+,).
 
+## Team-Tab: Claude und Codex zusammen
+
+**✳ Claude → Team in Ordner starten…** öffnet einen Tab mit drei Panes: oben der Chef (Claude), darunter Claude Code und
+[Codex](https://github.com/openai/codex). Du redest mit dem Chef, er verteilt die Aufgaben und führt die Ergebnisse zusammen.
+
+- In einem Git-Repository bekommt jeder Mitarbeiter einen eigenen Worktree in `.multiterm/` und einen Branch `team/…`, beginnend
+  beim letzten Commit. MultiTerm löscht sie nie: `git worktree remove <ordner>`, dann `git branch -d <branch>`. Ohne Repository
+  teilen sich alle den Ordner.
+- Freigaben bleiben immer bei dir. Eine Aufgabe hat höchstens 3 Runden, und nach 20 Nachrichten muss das Team dich fragen.
+- Codex läuft mit dem Profil `~/.codex/multiterm.config.toml`, deine `config.toml` bleibt unverändert. Beim ersten Start fragt Codex,
+  ob du den Hooks vertraust; ohne sie wird sein Status nur geschätzt.
+
 ## `mt`: Agenten steuern Panes
 
 Jede Pane hat den Befehl `mt`. Damit kann ein Agent (oder du) andere Panes starten, ihnen schreiben, auf sie warten und ihren
