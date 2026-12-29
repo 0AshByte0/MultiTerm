@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const { prepareFolders, codexProfile } = createRequire(import.meta.url)('../src/team.js');
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'multiterm-team-')));
+const tmp = () => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'multiterm-team-')));
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
 
 test('without a repository or commit everyone shares the folder', async () => {
